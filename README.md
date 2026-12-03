@@ -33,4 +33,6 @@ Upload this folder to `/httpdocs/wavesync`, without `tests/`.
 
 - Videos must be MP4 or MOV.
 - A web page cannot set a file's created or modified times. The dates stored inside the video are kept.
-- The page's Content-Security-Policy does not cover `worker.js`. That needs a response header from the server.
+- The page's Content-Security-Policy does not cover `worker.js`. On the live site a Cloudflare Response
+  Header Transform Rule sets that header. A local server does not, so a change that breaks the worker's policy
+  shows up only after deploying.
