@@ -1,0 +1,36 @@
+# WaveSync (web)
+
+Puts a headset or voice recorder track onto video clips, inside the browser. Nothing is uploaded.
+It is the web version of the WaveSync Python script. The look follows Contrails.
+
+## Run locally
+
+Serve this folder with any static server, then open <http://localhost:8765/>:
+
+    python -m http.server 8765
+
+Browsers only allow the media features on `https://` or `localhost`. A phone that opens this computer's
+network address over `http://` will be told the browser is unsupported, so test phones on the deployed site.
+
+## Tests
+
+    node --test
+
+## Deploy
+
+Upload this folder to `/httpdocs/wavesync`, without `tests/`.
+
+## Files
+
+- `index.html`, `styles.css`, `app.js`: the page.
+- `worker.js`: reads, matches, mixes and writes each video off the main thread.
+- `dsp.js`: dates, filtering, resampling and cross-correlation.
+- `mp4meta.js`: copies the original video's dates and metadata onto the output.
+- `vendor/`: Mediabunny 1.66.5 (MPL 2.0) and `@mediabunny/aac-encoder` 1.66.5, which includes FFmpeg
+  (LGPL 2.1). The AAC encoder only loads in browsers that cannot encode AAC themselves.
+
+## Limits
+
+- Videos must be MP4 or MOV.
+- A web page cannot set a file's created or modified times. The dates stored inside the video are kept.
+- The page's Content-Security-Policy does not cover `worker.js`. That needs a response header from the server.

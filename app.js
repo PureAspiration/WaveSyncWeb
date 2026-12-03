@@ -1,0 +1,273 @@
+// UI only: collects the files and settings, then hands each video to worker.js.
+(function () {
+    'use strict';
+
+    const { parseDuration, normalizeDate, parseDate } = window.WaveSyncDSP;
+    const MIN_CONFIDENCE = 10;
+    const OUTPUT_PREFIX = 'wavesync-';
+    const $ = (id) => document.getElementById(id);
+
+    function lockForm(locked) {
+        for (const control of document.querySelectorAll('#form input, #start')) control.disabled = locked;
+    }
+
+    if (!window.Worker || !window.AudioDecoder || !window.AudioEncoder && !window.WebAssembly) {
+        $('unsupported').hidden = false;
+        lockForm(true);
+        return;
+    }
+
+    const worker = new Worker('worker.js');
+    const pending = new Map();
+    let nextId = 0;
+
+    function ask(message, onProgress) {
+        const id = ++nextId;
+        return new Promise((resolve, reject) => {
+            pending.set(id, { resolve, reject, onProgress });
+            worker.postMessage({ id, ...message });
+        });
+    }
+
+    worker.onmessage = ({ data }) => {
+        const request = pending.get(data.id);
+        if (!request) return;
+        if (data.type === 'progress') return request.onProgress?.(data);
+        pending.delete(data.id);
+        if (data.type === 'done') request.resolve(data.result);
+        else request.reject(new Error(data.message));
+    };
+
+    worker.onerror = (event) => {
+        for (const request of pending.values()) request.reject(new Error(event.message || 'The processor stopped. Reload the page.'));
+        pending.clear();
+    };
+
+    // Private browser storage holds finished videos until they are downloaded; it is optional.
+    async function removeStored(match) {
+        const root = await navigator.storage.getDirectory();
+        for await (const name of root.keys()) {
+            if (name.startsWith(match)) await root.removeEntry(name).catch(() => { });
+        }
+    }
+
+    // Clear what earlier visits left behind, unless another open WaveSync tab might still be offering it.
+    navigator.locks?.request('wavesync', { ifAvailable: true }, (lock) => lock && removeStored(OUTPUT_PREFIX))
+        .catch(() => { })
+        .finally(() => navigator.locks.request('wavesync', { mode: 'shared' }, () => new Promise(() => { })));
+
+    function element(tag, props = {}, ...children) {
+        const node = Object.assign(document.createElement(tag), props);
+        node.append(...children);
+        return node;
+    }
+
+    function localTime(text) {
+        const time = parseDate(text);
+        return time === null ? '' : new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+    }
+
+    // Shows the typed date in this device's time zone, so a wrong zone is easy to spot.
+    function dateNote(input, note, source) {
+        const local = localTime(input.value);
+        input.setAttribute('aria-invalid', String(input.value !== '' && !local));
+        note.classList.toggle('warn', !local);
+        if (local) note.textContent = `${local} on this device${source ? `, from ${source}` : ''}.`;
+        else note.textContent = input.value
+            ? 'Not a date with a zone. Use 2026-09-30 03:49:00Z or end with +13:00.'
+            : 'No date found in the file. Type it, ending with Z or an offset such as +13:00.';
+    }
+
+    async function readDate(file) {
+        try {
+            return (await ask({ type: 'probe', file })).date;
+        } catch {
+            return null;
+        }
+    }
+
+    // The file inputs are invisible, so the dashed box around each one says what is picked.
+    function showChoice(input, chosen) {
+        const label = input.nextElementSibling;
+        label.dataset.prompt ??= label.textContent;
+        label.textContent = chosen || label.dataset.prompt;
+        input.parentElement.classList.toggle('chosen', chosen !== '');
+    }
+
+    let recordingDetected = '';
+    $('recording').addEventListener('change', async () => {
+        const file = $('recording').files[0];
+        const input = $('recordingStart');
+        showChoice($('recording'), file?.name ?? '');
+        if (!file) return;
+        input.value = '';
+        $('recordingNote').textContent = 'Reading date…';
+        const date = await readDate(file);
+        if ($('recording').files[0] !== file) return;
+        recordingDetected = date?.text || '';
+        input.value = recordingDetected;
+        dateNote(input, $('recordingNote'), date?.source);
+        // Some recorder apps store when the recording stopped, which would put every search in the wrong place.
+        if (date) $('recordingNote').textContent += ' Check this is when it started, not when it ended.';
+    });
+
+    $('recordingStart').addEventListener('input', () => dateNote($('recordingStart'), $('recordingNote')));
+
+    // Frees the memory and storage held by a video's previous result.
+    function discardResult(video) {
+        if (video.url) URL.revokeObjectURL(video.url);
+        video.url = null;
+        if (video.outputName) removeStored(video.outputName).catch(() => { });
+        video.outputName = '';
+    }
+
+    let videos = [];
+    let listVersion = 0;
+    $('videos').addEventListener('change', async () => {
+        const version = ++listVersion;
+        const count = $('videos').files.length;
+        showChoice($('videos'), count ? `${count} ${count === 1 ? 'video' : 'videos'} chosen` : '');
+        videos.forEach(discardResult);
+        videos = Array.from($('videos').files, (file, index) => {
+            const input = element('input', { type: 'text', id: `date${index}`, className: 'mono', autocomplete: 'off', spellcheck: false });
+            const note = element('p', { className: 'note', id: `note${index}`, textContent: 'Reading date…' });
+            input.setAttribute('aria-describedby', note.id);
+            const progress = element('progress', { max: 1, hidden: true });
+            progress.setAttribute('aria-label', `Progress for ${file.name}`);
+            const status = element('div', { className: 'status' });
+            status.setAttribute('aria-live', 'polite');
+            const video = { file, input, note, progress, status, detected: '', url: null, outputName: '' };
+            input.addEventListener('input', () => dateNote(input, note));
+            video.row = element('li', {},
+                element('p', { className: 'name', textContent: file.name }),
+                element('label', { htmlFor: input.id, className: 'field', textContent: 'Filmed at' }),
+                input, note, progress, status);
+            return video;
+        });
+        $('videoList').replaceChildren(...videos.map((video) => video.row));
+
+        for (const video of videos) {
+            const date = await readDate(video.file);
+            if (version !== listVersion) return;
+            if (video.input.value) continue; // the user typed one while we were reading
+            video.detected = date?.text || '';
+            video.input.value = video.detected;
+            dateNote(video.input, video.note, date?.source);
+        }
+    });
+
+    function readSettings() {
+        const recording = $('recording').files[0];
+        if (!recording) throw new Error('Choose the recording first.');
+        if (!videos.length) throw new Error('Choose at least one video.');
+        const recordingStart = parseDate($('recordingStart').value);
+        if (recordingStart === null) throw new Error('Enter when the recording started, ending with Z or an offset.');
+        const windowSecs = Number($('windowSecs').value);
+        const matchSecs = Number($('matchSecs').value);
+        if (!(windowSecs >= 1 && windowSecs <= 7200)) throw new Error('Search window must be from 1 to 7200 seconds.');
+        if (!(matchSecs >= 1 && matchSecs <= 600)) throw new Error('Video audio used must be from 1 to 600 seconds.');
+        return { recording, recordingStart, windowSecs, matchSecs, padding: parseDuration($('padding').value) };
+    }
+
+    function duration(seconds) {
+        const sign = seconds < 0 ? '-' : '';
+        const value = Math.abs(seconds);
+        const minutes = Math.floor(value / 60);
+        return `${sign}${minutes}:${(value % 60).toFixed(3).padStart(6, '0')}`;
+    }
+
+    function showResult(video, { blob, offset, confidence }) {
+        const name = `${video.file.name.replace(/\.[^.]+$/, '')}_merged.mp4`;
+        const file = new File([blob], name, { type: 'video/mp4' });
+        video.url = URL.createObjectURL(file);
+
+        const stat = (value, label) => element('div', { className: 'stat' },
+            element('b', { textContent: value }), element('span', { textContent: label }));
+        video.status.replaceChildren(element('div', { className: 'stats' },
+            stat(duration(offset), 'Starts this far into the recording'),
+            stat(`${Number.isFinite(confidence) ? confidence.toFixed(1) : 0}×`, 'Match strength')));
+        if (!(confidence >= MIN_CONFIDENCE)) {
+            video.status.append(
+                element('span', { className: 'badge', textContent: 'Weak match' }),
+                element('p', {
+                    className: 'warn',
+                    textContent: 'The recording is probably out of sync in this video. Check the start times.',
+                }));
+        }
+
+        const actions = element('div', { className: 'actions' },
+            element('a', { className: 'button', href: video.url, download: name, textContent: 'Download' }));
+        if (navigator.canShare?.({ files: [file] })) {
+            const share = element('button', { type: 'button', textContent: 'Save or share' });
+            share.addEventListener('click', () => navigator.share({ files: [file] }).catch((error) => {
+                if (error.name !== 'AbortError') video.status.append(element('p', { className: 'error', textContent: 'Sharing failed. Use Download.' }));
+            }));
+            actions.append(share);
+        }
+        video.status.append(actions);
+    }
+
+    let busy = false;
+    window.addEventListener('beforeunload', (event) => {
+        if (busy) event.preventDefault();
+    });
+
+    $('form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        $('formError').textContent = '';
+        let settings;
+        try {
+            settings = readSettings();
+        } catch (error) {
+            $('formError').textContent = error.message;
+            return;
+        }
+
+        busy = true;
+        lockForm(true);
+        $('start').textContent = 'Starting…';
+        // Phones stop background work, so keep the screen on while processing.
+        const wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+        let failed = 0;
+
+        for (const [index, video] of videos.entries()) {
+            $('start').textContent = `Syncing ${index + 1} of ${videos.length}. Keep this page open.`;
+            discardResult(video);
+            video.status.replaceChildren();
+            try {
+                const videoDate = parseDate(video.input.value);
+                if (videoDate === null) throw new Error('Enter when this video was filmed.');
+                const dateText = normalizeDate(video.input.value);
+                video.progress.hidden = false;
+                video.progress.value = 0;
+                video.outputName = `${OUTPUT_PREFIX}${Date.now()}-${index}.mp4`;
+                const result = await ask({
+                    type: 'sync',
+                    job: {
+                        ...settings,
+                        video: video.file,
+                        videoDate,
+                        dateText,
+                        dateEdited: dateText !== video.detected,
+                        outputName: video.outputName,
+                    },
+                }, ({ text, fraction }) => {
+                    video.progress.value = fraction;
+                    if (video.status.textContent !== text) video.status.textContent = text;
+                });
+                showResult(video, result);
+            } catch (error) {
+                failed++;
+                video.status.replaceChildren(element('p', { className: 'error', textContent: error.message }));
+            }
+            video.progress.hidden = true;
+        }
+
+        await wakeLock?.release().catch(() => { });
+        busy = false;
+        lockForm(false);
+        $('start').textContent = 'Sync videos';
+        if (failed) $('formError').textContent = `${failed} of ${videos.length} videos failed. Each one says why.`;
+    });
+})();

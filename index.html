@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>WaveSync</title>
+    <meta name="description"
+        content="Sync a headset or voice recorder track to your video clips, on your own device. Nothing is uploaded.">
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#1e2126" media="(prefers-color-scheme: dark)">
+    <!-- Limits what this page itself may load or contact. It does not cover worker.js: that needs a
+         Content-Security-Policy response header from the server. Inline styles and same-origin fonts are
+         allowed because Cloudflare Fonts, if on, rewrites the font link into both. -->
+    <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <link rel="icon" href="data:,">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500&family=DM+Mono:wght@400;500&display=swap">
+    <link rel="stylesheet" href="styles.css">
+    <script src="dsp.js" defer></script>
+    <script src="app.js" defer></script>
+</head>
+
+<body>
+    <header class="topbar">
+        <h1>WaveSync</h1>
+        <p class="privacy">Files stay on this device</p>
+        <a class="home" href="/">pureasp.net</a>
+    </header>
+
+    <main>
+        <p id="unsupported" class="banner error" hidden>This browser cannot process media. Use a recent version of
+            Chrome, Edge or Firefox, or Safari 26 or later.</p>
+
+        <form id="form">
+            <section class="card" id="recordingCard">
+                <h2 class="section-label">Recording</h2>
+                <label class="drop">
+                    <input id="recording" type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.flac,.mp4"
+                        aria-label="Audio recording">
+                    <span>+ Choose the audio recording</span>
+                </label>
+                <label class="field" for="recordingStart">Recording started at</label>
+                <input id="recordingStart" type="text" autocomplete="off" spellcheck="false"
+                    placeholder="2026-09-30 03:49:00Z" aria-describedby="recordingNote">
+                <p id="recordingNote" class="note">End with Z for UTC, or an offset such as +13:00.</p>
+            </section>
+
+            <section class="card" id="videosCard">
+                <h2 class="section-label">Videos</h2>
+                <label class="drop">
+                    <input id="videos" type="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple
+                        aria-label="Video clips">
+                    <span>+ Choose video clips (MP4 or MOV)</span>
+                </label>
+                <ul id="videoList"></ul>
+                <p class="empty">Puts your headset or voice recorder audio onto the clips you filmed at the same time.
+                    Nothing is uploaded: it all happens on this device.</p>
+            </section>
+
+            <section class="card" id="settingsCard">
+                <h2 class="section-label">Settings</h2>
+                <div class="setting">
+                    <label for="padding">Padding before and after</label>
+                    <input id="padding" type="text" value="0" autocomplete="off" aria-describedby="paddingNote">
+                    <p class="note" id="paddingNote">Such as 30s or 1m30s. Re-encodes the video, which is slow.</p>
+                </div>
+                <div class="setting">
+                    <label for="windowSecs">Search window, seconds</label>
+                    <input id="windowSecs" type="number" value="1000" min="1" max="7200" step="1"
+                        aria-describedby="windowNote">
+                    <p class="note" id="windowNote">How far either side of the expected time to look.</p>
+                </div>
+                <div class="setting">
+                    <label for="matchSecs">Video audio used, seconds</label>
+                    <input id="matchSecs" type="number" value="60" min="1" max="600" step="1"
+                        aria-describedby="matchNote">
+                    <p class="note" id="matchNote">Taken from the start of each clip.</p>
+                </div>
+            </section>
+
+            <div id="actionBar">
+                <p id="formError" class="error" role="alert"></p>
+                <button id="start" type="submit">Sync videos</button>
+            </div>
+        </form>
+
+        <footer>
+            <p>Dates inside each video are kept, so Google Photos and Apple Photos can sort by when you filmed. The
+                file's own created and modified times are set by your device and cannot be changed by a web page.</p>
+            <p>Built with <a href="https://mediabunny.dev" rel="noopener">Mediabunny</a>
+                (<a href="vendor/LICENSE-MPL-2.0.txt">MPL 2.0</a>). The fallback AAC encoder uses FFmpeg
+                (<a href="vendor/aac-encoder-licenses/ffmpeg/LICENSE.md">LGPL 2.1</a>).</p>
+        </footer>
+    </main>
+</body>
+
+</html>

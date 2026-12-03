@@ -1,0 +1,310 @@
+// All media work happens here, off the UI thread. Nothing in this file makes a network request.
+/* global Mediabunny, MediabunnyAacEncoder, WaveSyncDSP, WaveSyncMP4 */
+importScripts('vendor/mediabunny.min.js', 'dsp.js', 'mp4meta.js');
+
+const {
+    ALL_FORMATS, AudioSample, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, EncodedPacketSink,
+    EncodedVideoPacketSource, Input, Mp4OutputFormat, Output, StreamTarget, VideoSample, VideoSampleSink,
+    VideoSampleSource, canEncodeAudio, canEncodeVideo,
+} = Mediabunny;
+const { highpass, concat, Resampler, findLag } = WaveSyncDSP;
+const { patchMoov, readMoov, replaceMoov, pickDate } = WaveSyncMP4;
+
+const MATCH_RATE = 16000;
+const CAMERA_VOLUME = 0.3;
+const AUDIO_BITRATE = 192000;
+const OUTSIDE = 'This video is outside the recording. Check both start times.';
+
+const open = (file) => new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+
+async function probe(file) {
+    const input = open(file);
+    try {
+        return { date: pickDate(await input.getMetadataTags()) };
+    } finally {
+        input.dispose();
+    }
+}
+
+/**
+ * Decodes `duration` seconds starting at `from` into `channels` planes at `rate` Hz. Times the track does
+ * not cover (before it starts, after it ends) stay silent. start/end bound the samples that hold real audio.
+ */
+async function readAudio(track, from, duration, rate, channels, onProgress) {
+    if (!await track.canDecode()) throw new Error('This browser cannot decode the audio in one of the files.');
+    const length = Math.max(0, Math.round(duration * rate));
+    const data = Array.from({ length: channels }, () => new Float32Array(length));
+    let start = length, end = 0;
+    let resamplers = null, inRate = 0, origin = 0, outStart = 0, fed = 0, written = 0;
+
+    function write(planes) {
+        const count = planes[0].length;
+        const at = outStart + written;
+        const lo = Math.max(0, -at);
+        const hi = Math.min(count, length - at);
+        if (hi > lo) {
+            planes.forEach((plane, c) => data[c].set(plane.subarray(lo, hi), at + lo));
+            start = Math.min(start, at + lo);
+            end = Math.max(end, at + hi);
+        }
+        written += count;
+    }
+
+    for await (const sample of new AudioSampleSink(track).samples(from, from + duration)) {
+        const frames = sample.numberOfFrames;
+        const source = Array.from({ length: sample.numberOfChannels }, (_, c) => {
+            const plane = new Float32Array(frames);
+            sample.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+            return plane;
+        });
+        if (!resamplers) {
+            inRate = sample.sampleRate;
+            origin = sample.timestamp;
+            outStart = Math.round((origin - from) * rate);
+            resamplers = data.map(() => new Resampler(inRate, rate));
+        }
+        const timestamp = sample.timestamp;
+        sample.close();
+
+        // One channel out averages the inputs (ffmpeg -ac 1); two takes left/right, doubling mono.
+        let planes = channels === 1
+            ? [source.reduce((mix, plane) => mix.map((v, i) => v + plane[i] / source.length), new Float32Array(frames))]
+            : data.map((_, c) => source[Math.min(c, source.length - 1)]);
+
+        // Keep the timeline honest across gaps and overlaps between decoded packets.
+        const gap = Math.round((timestamp - origin) * inRate) - fed;
+        if (gap > 1) planes = planes.map((plane) => concat([new Float32Array(gap), plane]));
+        else if (gap < -1) planes = planes.map((plane) => plane.subarray(Math.min(plane.length, -gap)));
+        fed += planes[0].length;
+
+        write(planes.map((plane, c) => resamplers[c].process(plane)));
+        onProgress?.(Math.min(1, Math.max(0, (timestamp - from) / duration)));
+        if (outStart + written >= length) break;
+    }
+    if (resamplers) write(resamplers.map((r) => r.flush()));
+    return { data, start: Math.min(start, end), end };
+}
+
+// Finds where the start of the video sits inside the recording, in seconds. Same method as main.py.
+async function findOffset(videoAudio, recordingAudio, roughOffset, windowSecs, matchSecs, report) {
+    const windowStart = roughOffset - windowSecs;
+    if (roughOffset + matchSecs + windowSecs <= 0) throw new Error(OUTSIDE);
+
+    report('Reading video audio', 0);
+    const camera = await readAudio(videoAudio, 0, matchSecs, MATCH_RATE, 1);
+    const clip = camera.data[0].subarray(0, camera.end);
+    if (!clip.length) throw new Error('This video has no sound to match.');
+
+    const recording = await readAudio(recordingAudio, windowStart, matchSecs + 2 * windowSecs, MATCH_RATE, 1,
+        (done) => report('Reading recording', 0.05 + 0.35 * done));
+    if (recording.end <= recording.start) throw new Error(OUTSIDE);
+
+    report('Filtering engine noise', 0.4);
+    highpass(clip, MATCH_RATE);
+    highpass(recording.data[0], MATCH_RATE);
+    const { lag, confidence } = findLag(recording.data[0], clip, {
+        audioStart: recording.start,
+        audioEnd: recording.end,
+        onProgress: (done) => report('Matching', 0.45 + 0.3 * done),
+    });
+    return { offset: windowStart + lag / MATCH_RATE, confidence };
+}
+
+// Writes into the browser's private file storage where possible, so large videos do not sit in memory.
+async function createTarget(name) {
+    try {
+        const root = await navigator.storage.getDirectory();
+        const handle = await root.getFileHandle(name, { create: true });
+        const access = await handle.createSyncAccessHandle();
+        access.truncate(0);
+        const writable = new WritableStream({
+            write({ data, position }) {
+                if (access.write(data, { at: position }) !== data.byteLength) throw new Error('Out of storage space.');
+            },
+        });
+        return {
+            target: new StreamTarget(writable, { chunked: true }),
+            async file() {
+                access.flush();
+                access.close();
+                return handle.getFile();
+            },
+            async discard() {
+                try { access.close(); } catch { /* already closed */ }
+                await root.removeEntry(name).catch(() => { });
+            },
+        };
+    } catch {
+        // shortcut: without private storage the whole output is held in memory; fine up to a few hundred MB.
+        const target = new BufferTarget();
+        return { target, file: async () => new Blob([target.buffer]), discard: async () => { } };
+    }
+}
+
+let polyfilled = false;
+async function ensureAac(config) {
+    if (await canEncodeAudio('aac', config)) return;
+    if (!polyfilled) {
+        importScripts('vendor/mediabunny-aac-encoder.min.js');
+        MediabunnyAacEncoder.registerAacEncoder();
+        polyfilled = true;
+    }
+    if (!await canEncodeAudio('aac', config)) throw new Error('This browser cannot create AAC audio.');
+}
+
+async function writeAudio(source, planes, rate) {
+    const length = planes[0].length;
+    for (let at = 0; at < length; at += rate) {
+        const frames = Math.min(rate, length - at);
+        const data = new Float32Array(frames * planes.length);
+        planes.forEach((plane, c) => data.set(plane.subarray(at, at + frames), c * frames));
+        const sample = new AudioSample({
+            data, format: 'f32-planar', numberOfChannels: planes.length, sampleRate: rate, timestamp: at / rate,
+        });
+        await source.add(sample);
+        sample.close();
+    }
+    source.close();
+}
+
+// No padding: the video stream is copied bit for bit.
+async function copyVideo(source, track) {
+    const meta = { decoderConfig: await track.getDecoderConfig() };
+    for await (const packet of new EncodedPacketSink(track).packets()) {
+        await source.add(packet, meta);
+    }
+    source.close();
+}
+
+// Padding: every frame is re-encoded, with black frames before and after.
+async function padVideo(source, track, pad, duration, fps, report) {
+    const frame = 1 / fps;
+    let black = null;
+    let end = 0;
+
+    async function addBlack(from, to) {
+        for (let i = 0; from + i * frame < to - frame / 2; i++) {
+            const sample = new VideoSample(black.data, { ...black.init, timestamp: from + i * frame, duration: frame });
+            await source.add(sample);
+            sample.close();
+        }
+    }
+
+    for await (const sample of new VideoSampleSink(track).samples()) {
+        if (!black) {
+            const { codedWidth, codedHeight } = sample;
+            const chroma = Math.ceil(codedWidth / 2) * Math.ceil(codedHeight / 2);
+            const colorSpace = sample.colorSpace.toJSON();
+            const data = new Uint8Array(codedWidth * codedHeight + 2 * chroma);
+            data.fill(colorSpace.fullRange ? 0 : 16, 0, codedWidth * codedHeight);
+            data.fill(128, codedWidth * codedHeight);
+            black = { data, init: { format: 'I420', codedWidth, codedHeight, colorSpace } };
+            await addBlack(0, pad);
+        }
+        const timestamp = Math.max(0, sample.timestamp) + pad;
+        end = timestamp + sample.duration;
+        sample.setTimestamp(timestamp);
+        await source.add(sample);
+        sample.close();
+        report('Re-encoding video', 0.8 + 0.18 * Math.min(1, (timestamp - pad) / duration));
+    }
+    if (!black) throw new Error('This video has no frames.');
+    await addBlack(end, end + pad);
+    source.close();
+}
+
+async function sync(job, report) {
+    const video = open(job.video);
+    const recording = open(job.recording);
+    let target = null;
+    try {
+        const videoTrack = await video.getPrimaryVideoTrack();
+        const videoAudio = await video.getPrimaryAudioTrack();
+        const recordingAudio = await recording.getPrimaryAudioTrack();
+        if (!videoTrack) throw new Error('This file has no video.');
+        if (!videoAudio) throw new Error('This video has no sound to match.');
+        if (!recordingAudio) throw new Error('The recording has no audio this browser can read.');
+
+        const rough = (job.videoDate - job.recordingStart) / 1000;
+        const { offset, confidence } = await findOffset(videoAudio, recordingAudio, rough, job.windowSecs, job.matchSecs, report);
+
+        const pad = job.padding;
+        const duration = pad ? await video.computeDuration() : await videoAudio.computeDuration();
+        const sourceRate = await videoAudio.getSampleRate();
+        const rate = sourceRate === 44100 ? 44100 : 48000;
+        const channels = Math.min(2, await videoAudio.getNumberOfChannels());
+        const audioConfig = { numberOfChannels: channels, sampleRate: rate, bitrate: AUDIO_BITRATE };
+        await ensureAac(audioConfig);
+
+        const rotation = await videoTrack.getRotation();
+        const codec = await videoTrack.getCodec();
+        if (!codec) throw new Error('Unsupported video format.');
+
+        report('Mixing audio', 0.75);
+        const total = duration + 2 * pad;
+        const camera = await readAudio(videoAudio, -pad, total, rate, channels);
+        const headset = await readAudio(recordingAudio, offset - pad, total, rate, channels);
+        // Mixed into the headset planes, so a long clip does not need a third copy.
+        const mixed = headset.data;
+        mixed.forEach((plane, c) => {
+            for (let i = 0; i < plane.length; i++) {
+                plane[i] = Math.max(-1, Math.min(1, plane[i] + CAMERA_VOLUME * camera.data[c][i]));
+            }
+        });
+
+        target = await createTarget(job.outputName);
+        const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: target.target });
+        const audioSource = new AudioSampleSource({ codec: 'aac', bitrate: AUDIO_BITRATE });
+        let videoSource, stats;
+        if (pad) {
+            if (!await videoTrack.canDecode()) {
+                throw new Error('This browser cannot decode this video, so it cannot add padding. Set padding to 0.');
+            }
+            stats = await videoTrack.computePacketStats();
+            const bitrate = Math.max(2e6, Math.round(stats.averageBitrate * (codec === 'avc' ? 1.2 : 1.8)));
+            const size = { width: await videoTrack.getCodedWidth(), height: await videoTrack.getCodedHeight(), bitrate };
+            if (!await canEncodeVideo('avc', size)) {
+                throw new Error('This browser cannot re-encode video at this size, so it cannot add padding.');
+            }
+            videoSource = new VideoSampleSource({ codec: 'avc', bitrate, keyFrameInterval: 2 });
+        } else {
+            videoSource = new EncodedVideoPacketSource(codec);
+        }
+        output.addVideoTrack(videoSource, { rotation, flip: await videoTrack.getFlip() });
+        output.addAudioTrack(audioSource);
+        await output.start();
+
+        await Promise.all([
+            pad ? padVideo(videoSource, videoTrack, pad, duration, stats.averagePacketRate || 30, report)
+                : copyVideo(videoSource, videoTrack),
+            writeAudio(audioSource, mixed, rate),
+        ]);
+        await output.finalize();
+
+        report('Writing date and metadata', 0.98);
+        let blob = await target.file();
+        const original = await readMoov(job.video);
+        const written = await readMoov(blob);
+        const moov = patchMoov(written.bytes, original?.bytes, {
+            date: new Date(job.videoDate), dateText: job.dateText, override: job.dateEdited,
+        });
+        blob = await replaceMoov(blob, moov);
+        return { blob, offset, confidence };
+    } catch (error) {
+        await target?.discard();
+        throw error;
+    } finally {
+        video.dispose();
+        recording.dispose();
+    }
+}
+
+self.onmessage = async ({ data: { id, type, job, file } }) => {
+    const report = (text, fraction) => self.postMessage({ id, type: 'progress', text, fraction });
+    try {
+        const result = type === 'probe' ? await probe(file) : await sync(job, report);
+        self.postMessage({ id, type: 'done', result });
+    } catch (error) {
+        self.postMessage({ id, type: 'error', message: error?.message || String(error) });
+    }
+};
