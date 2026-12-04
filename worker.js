@@ -1,6 +1,6 @@
 // All media work happens here, off the UI thread. Nothing in this file makes a network request.
-/* global Mediabunny, MediabunnyAacEncoder, WaveSyncDSP, WaveSyncMP4 */
-importScripts('vendor/mediabunny.min.js', 'dsp.js', 'mp4meta.js');
+/* global Mediabunny, MediabunnyAacEncoder, WaveSyncALAC, WaveSyncDSP, WaveSyncMP4 */
+importScripts('vendor/mediabunny.min.js', 'dsp.js', 'mp4meta.js', 'alac.js');
 
 const {
     ALL_FORMATS, AudioSample, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, EncodedPacketSink,
@@ -8,7 +8,14 @@ const {
     VideoSampleSource, canEncodeAudio, canEncodeVideo,
 } = Mediabunny;
 const { highpass, concat, Resampler, findLag } = WaveSyncDSP;
-const { patchMoov, readMoov, replaceMoov, pickDate } = WaveSyncMP4;
+const { patchMoov, readMoov, replaceMoov, pickDate, alacConfig } = WaveSyncMP4;
+const { createAlacDecoder } = WaveSyncALAC;
+
+// Mediabunny warns that it does not know Apple Lossless. alac.js decodes it, so that one warning is noise.
+const warn = console.warn.bind(console);
+console.warn = (...args) => {
+    if (!String(args[0]).includes("sample entry type 'alac'")) warn(...args);
+};
 
 const MATCH_RATE = 16000;
 const CAMERA_VOLUME = 0.3;
@@ -26,12 +33,54 @@ async function probe(file) {
     }
 }
 
+// Decoded sound covering `from` to `to` seconds, a piece at a time.
+async function* browserDecoded(track, from, to) {
+    for await (const sample of new AudioSampleSink(track).samples(from, to)) {
+        const planes = Array.from({ length: sample.numberOfChannels }, (_, c) => {
+            const plane = new Float32Array(sample.numberOfFrames);
+            sample.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+            return plane;
+        });
+        const { timestamp, sampleRate } = sample;
+        sample.close();
+        yield { timestamp, sampleRate, planes };
+    }
+}
+
+// The same for Apple Lossless, which browsers cannot decode. Each packet decodes on its own.
+async function* alacDecoded(track, config, from, to) {
+    const sink = new EncodedPacketSink(track);
+    const decode = createAlacDecoder(config);
+    const scale = 2 ** (1 - config.bitDepth);
+    const first = await sink.getPacket(Math.max(0, from)) ?? await sink.getFirstPacket();
+    for await (const packet of sink.packets(first)) {
+        if (packet.timestamp >= to) break;
+        const planes = decode(packet.data).map((samples) => {
+            const plane = new Float32Array(samples.length);
+            for (let i = 0; i < samples.length; i++) plane[i] = samples[i] * scale;
+            return plane;
+        });
+        yield { timestamp: packet.timestamp, sampleRate: config.sampleRate, planes };
+    }
+}
+
+// Picks the decoder for a file's audio track: returns read(from, to).
+async function audioReader(track, file) {
+    const failure = `This browser cannot decode the audio in ${file.name}.`;
+    if (await track.getCodec()) {
+        if (!await track.canDecode()) throw new Error(failure);
+        return (from, to) => browserDecoded(track, from, to);
+    }
+    const config = alacConfig((await readMoov(file))?.bytes);
+    if (!config) throw new Error(failure);
+    return (from, to) => alacDecoded(track, config, from, to);
+}
+
 /**
  * Decodes `duration` seconds starting at `from` into `channels` planes at `rate` Hz. Times the track does
  * not cover (before it starts, after it ends) stay silent. start/end bound the samples that hold real audio.
  */
-async function readAudio(track, from, duration, rate, channels, onProgress) {
-    if (!await track.canDecode()) throw new Error('This browser cannot decode the audio in one of the files.');
+async function readAudio(read, from, duration, rate, channels, onProgress) {
     const length = Math.max(0, Math.round(duration * rate));
     const data = Array.from({ length: channels }, () => new Float32Array(length));
     let start = length, end = 0;
@@ -50,21 +99,14 @@ async function readAudio(track, from, duration, rate, channels, onProgress) {
         written += count;
     }
 
-    for await (const sample of new AudioSampleSink(track).samples(from, from + duration)) {
-        const frames = sample.numberOfFrames;
-        const source = Array.from({ length: sample.numberOfChannels }, (_, c) => {
-            const plane = new Float32Array(frames);
-            sample.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
-            return plane;
-        });
+    for await (const { timestamp, sampleRate, planes: source } of read(from, from + duration)) {
+        const frames = source[0].length;
         if (!resamplers) {
-            inRate = sample.sampleRate;
-            origin = sample.timestamp;
+            inRate = sampleRate;
+            origin = timestamp;
             outStart = Math.round((origin - from) * rate);
             resamplers = data.map(() => new Resampler(inRate, rate));
         }
-        const timestamp = sample.timestamp;
-        sample.close();
 
         // One channel out averages the inputs (ffmpeg -ac 1); two takes left/right, doubling mono.
         let planes = channels === 1
@@ -86,16 +128,16 @@ async function readAudio(track, from, duration, rate, channels, onProgress) {
 }
 
 // Finds where the start of the video sits inside the recording, in seconds. Same method as main.py.
-async function findOffset(videoAudio, recordingAudio, roughOffset, windowSecs, matchSecs, report) {
+async function findOffset(readVideo, readRecording, roughOffset, windowSecs, matchSecs, report) {
     const windowStart = roughOffset - windowSecs;
     if (roughOffset + matchSecs + windowSecs <= 0) throw new Error(OUTSIDE);
 
     report('Reading video audio', 0);
-    const camera = await readAudio(videoAudio, 0, matchSecs, MATCH_RATE, 1);
+    const camera = await readAudio(readVideo, 0, matchSecs, MATCH_RATE, 1);
     const clip = camera.data[0].subarray(0, camera.end);
     if (!clip.length) throw new Error('This video has no sound to match.');
 
-    const recording = await readAudio(recordingAudio, windowStart, matchSecs + 2 * windowSecs, MATCH_RATE, 1,
+    const recording = await readAudio(readRecording, windowStart, matchSecs + 2 * windowSecs, MATCH_RATE, 1,
         (done) => report('Reading recording', 0.05 + 0.35 * done));
     if (recording.end <= recording.start) throw new Error(OUTSIDE);
 
@@ -225,8 +267,10 @@ async function sync(job, report) {
         if (!videoAudio) throw new Error('This video has no sound to match.');
         if (!recordingAudio) throw new Error('The recording has no audio this browser can read.');
 
+        const readVideo = await audioReader(videoAudio, job.video);
+        const readRecording = await audioReader(recordingAudio, job.recording);
         const rough = (job.videoDate - job.recordingStart) / 1000;
-        const { offset, confidence } = await findOffset(videoAudio, recordingAudio, rough, job.windowSecs, job.matchSecs, report);
+        const { offset, confidence } = await findOffset(readVideo, readRecording, rough, job.windowSecs, job.matchSecs, report);
 
         const pad = job.padding;
         const duration = pad ? await video.computeDuration() : await videoAudio.computeDuration();
@@ -242,8 +286,8 @@ async function sync(job, report) {
 
         report('Mixing audio', 0.75);
         const total = duration + 2 * pad;
-        const camera = await readAudio(videoAudio, -pad, total, rate, channels);
-        const headset = await readAudio(recordingAudio, offset - pad, total, rate, channels);
+        const camera = await readAudio(readVideo, -pad, total, rate, channels);
+        const headset = await readAudio(readRecording, offset - pad, total, rate, channels);
         // Mixed into the headset planes, so a long clip does not need a third copy.
         const mixed = headset.data;
         mixed.forEach((plane, c) => {

@@ -18,13 +18,16 @@ network address over `http://` will be told the browser is unsupported, so test 
 
 ## Deploy
 
-Upload this folder to `/httpdocs/wavesync`, without `tests/`.
+Upload this folder to `/httpdocs/wavesync`, without `tests/`. Cloudflare and browsers cache the scripts for
+four hours, so after replacing files, purge them in Cloudflare and reload the page, or old and new scripts mix.
 
 ## Files
 
 - `index.html`, `styles.css`, `app.js`: the page.
 - `worker.js`: reads, matches, mixes and writes each video off the main thread.
 - `dsp.js`: dates, filtering, resampling and cross-correlation.
+- `alac.js`: Apple Lossless decoder, ported from Apple's (Apache 2.0), because browsers cannot decode ALAC.
+  `tests/alac.test.js` checks it bit for bit against ffmpeg using the small files in `tests/fixtures/`.
 - `mp4meta.js`: copies the original video's dates and metadata onto the output.
 - `vendor/`: Mediabunny 1.66.5 (MPL 2.0) and `@mediabunny/aac-encoder` 1.66.5, which includes FFmpeg
   (LGPL 2.1). The AAC encoder only loads in browsers that cannot encode AAC themselves.

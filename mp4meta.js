@@ -190,7 +190,27 @@
         return null;
     }
 
-    const api = { patchMoov, readMoov, replaceMoov, pickDate };
+    // Apple Lossless settings from a track's sample description, or null if no track uses it.
+    function alacConfig(moov) {
+        const child = (box, type) => box && boxes(box.body).find((c) => c.type === type);
+        const tracks = moov ? boxes(boxes(moov)[0]?.body ?? new Uint8Array(0)).filter((c) => c.type === 'trak') : [];
+        for (const trak of tracks) {
+            const stsd = child(child(child(child(trak, 'mdia'), 'minf'), 'stbl'), 'stsd');
+            const entry = stsd && boxes(stsd.body, 8).find((c) => c.type === 'alac');
+            if (!entry) continue;
+            // The settings box follows the audio fields, whose size depends on the QuickTime version.
+            const version = view(entry.body).getUint16(8);
+            const inner = boxes(entry.body, version === 2 ? 64 : version === 1 ? 44 : 28);
+            const settings = inner.find((c) => c.type === 'alac') ?? child(inner.find((c) => c.type === 'wave'), 'alac');
+            if (!settings || settings.body.length < 28) continue;
+            const data = view(settings.body);
+            const [bitDepth, pb, mb, kb, numChannels] = settings.body.subarray(9, 14);
+            return { frameLength: data.getUint32(4), bitDepth, pb, mb, kb, numChannels, sampleRate: data.getUint32(24) };
+        }
+        return null;
+    }
+
+    const api = { patchMoov, readMoov, replaceMoov, pickDate, alacConfig };
     if (typeof module === 'object' && module.exports) module.exports = api;
     else root.WaveSyncMP4 = api;
 })(globalThis);
