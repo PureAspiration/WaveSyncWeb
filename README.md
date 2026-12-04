@@ -25,6 +25,8 @@ purge them in Cloudflare and reload the page, or old and new scripts mix.
 ## Files
 
 - `index.html`, `styles.css`, `app.js`: the page.
+- `manual.js`: "Adjust by hand", offered on each finished video: slide the recording under the video's sound,
+  listen to both, watch the picture, compare peaks on the match graph, and remake the video at the chosen spot.
 - `worker.js`: reads, matches, mixes and writes each video off the main thread.
 - `dsp.js`: dates, filtering, resampling and matching. Matching is the same method as the Python script: the
   video audio (the whole clip unless limited in Settings) in 10 s pieces, each compared with the recording and corrected for the recording's loudness.

@@ -231,9 +231,10 @@
      * 0 is unrelated, 1 identical. A position scores the sum over the pieces, and each piece may sit `leeway`
      * samples (10 ms) early or late, because camera and recorder drift, which would cancel one long match.
      * Confidence is the best score over the average score. Silence, including padding, must be exact zeros.
+     * With `curveStep`, also returns `curve`, the best score in each run of that many positions, and `mean`.
      */
     function findLag(recording, clip, options = {}) {
-        const { pieceLength = 160000, leeway = 160, fftSize, onProgress } = options;
+        const { pieceLength = 160000, leeway = 160, fftSize, onProgress, curveStep } = options;
         const lags = recording.length - clip.length + 1;
         if (clip.length === 0 || lags < 1) throw new Error('The video is longer than the audio searched.');
 
@@ -316,7 +317,17 @@
         const { place } = places.find((p) => (running += p.weight) >= half);
         onProgress?.(1);
 
-        return { lag: place, confidence: heard ? peak / (sum / heard) : 0 };
+        const mean = heard ? sum / heard : 0;
+        const result = { lag: place, confidence: heard ? peak / mean : 0 };
+        if (curveStep) {
+            result.mean = mean;
+            result.curve = new Float32Array(Math.ceil(lags / curveStep));
+            for (let i = 0; i < lags; i++) {
+                const bin = Math.floor(i / curveStep);
+                if (scores[i] > result.curve[bin]) result.curve[bin] = scores[i];
+            }
+        }
+        return result;
     }
 
     const api = { parseDuration, normalizeDate, parseDate, pickedDate, highpass, concat, Resampler, findLag };

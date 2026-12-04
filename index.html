@@ -21,6 +21,7 @@
         href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500&family=DM+Mono:wght@400;500&display=swap">
     <link rel="stylesheet" href="styles.css">
     <script src="dsp.js" defer></script>
+    <script src="manual.js" defer></script>
     <script src="app.js" defer></script>
 </head>
 
@@ -98,6 +99,79 @@
                 ported from Apple's decoder (<a href="vendor/LICENSE-Apache-2.0.txt">Apache 2.0</a>).</p>
         </footer>
     </main>
+    <dialog id="manualDialog" aria-labelledby="manualTitle">
+        <header>
+            <div>
+                <h2 id="manualTitle">Adjust by hand</h2>
+                <p id="manualName" class="note"></p>
+            </div>
+            <button id="manualClose" type="button" aria-label="Close">✕</button>
+        </header>
+
+        <p id="manualLoading" role="status"></p>
+
+        <div id="manualBody" hidden>
+            <div id="manualPicture">
+                <video id="manualVideo" muted playsinline preload="auto" aria-label="Video preview"></video>
+                <p id="manualNoVideo" class="note" hidden>This browser cannot show this video's picture. The sound and
+                    waveforms still work.</p>
+            </div>
+
+            <div id="manualWork">
+                <canvas id="manualLanes" tabindex="0" role="application"
+                    aria-label="Waveforms. Arrow keys slide the recording by 1 millisecond, with Shift by 10. Plus and minus zoom, space plays."></canvas>
+
+                <div class="toolbar">
+                    <button id="manualPlay" type="button" class="primary">Play</button>
+                    <span id="manualTime" class="mono"></span>
+                    <span class="spacer"></span>
+                    <button id="manualZoomOut" type="button" aria-label="Zoom out">−</button>
+                    <button id="manualZoomIn" type="button" aria-label="Zoom in">+</button>
+                    <button id="manualFit" type="button">Fit</button>
+                </div>
+
+                <fieldset class="segmented">
+                    <legend>Listen to</legend>
+                    <label><input type="radio" name="listen" value="both" checked><span>Both</span></label>
+                    <label><input type="radio" name="listen" value="video"><span>Video</span></label>
+                    <label><input type="radio" name="listen" value="recording"><span>Recording</span></label>
+                </fieldset>
+                <p class="note">Engine rumble is filtered out here, not in the finished video. Both together sound like
+                    one when they line up, and like an echo when they do not.</p>
+
+                <div class="position">
+                    <div>
+                        <span class="note">Video starts this far into the recording</span>
+                        <b id="manualOffset" class="mono"></b>
+                        <span id="manualChange" class="note"></span>
+                    </div>
+                    <button id="manualReset" type="button">Back to automatic</button>
+                </div>
+                <div class="nudges" role="group" aria-label="Move the position">
+                    <button type="button" data-nudge="-1000">−1 s</button>
+                    <button type="button" data-nudge="-10">−10 ms</button>
+                    <button type="button" data-nudge="-1">−1 ms</button>
+                    <button type="button" data-nudge="1">+1 ms</button>
+                    <button type="button" data-nudge="10">+10 ms</button>
+                    <button type="button" data-nudge="1000">+1 s</button>
+                </div>
+
+                <div class="graph-head">
+                    <h3 class="section-label">Match across the search</h3>
+                    <span id="manualScore" class="mono"></span>
+                </div>
+                <canvas id="manualGraph" role="img" aria-label="Match graph. Taller means more alike. Press or drag to move there."></canvas>
+                <p class="note">Press the graph to try a spot, or a numbered peak below. Zooming in also closes in on
+                    the graph.</p>
+                <div id="manualPeaks" role="group" aria-label="Best matching positions"></div>
+            </div>
+        </div>
+
+        <footer>
+            <button id="manualCancel" type="button">Cancel</button>
+            <button id="manualApply" type="button" class="primary">Use this position</button>
+        </footer>
+    </dialog>
 </body>
 
 </html>

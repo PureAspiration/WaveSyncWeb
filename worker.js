@@ -21,6 +21,7 @@ const MATCH_RATE = 16000;
 const CAMERA_VOLUME = 0.3;
 const AUDIO_BITRATE = 192000;
 const OUTSIDE = 'This video is outside the recording. Check both start times.';
+const CURVE_STEP = 16; // the match graph keeps one value per millisecond
 
 const open = (file) => new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
 
@@ -127,14 +128,12 @@ async function readAudio(read, from, duration, rate, channels, onProgress) {
     return { data, start: Math.min(start, end), end };
 }
 
-// Finds where the start of the video sits inside the recording, in seconds. Same method as main.py.
-// matchSecs is the video audio to use: never more than the clip holds, so the search window is not widened.
-async function findOffset(readVideo, readRecording, roughOffset, windowSecs, matchSecs, report) {
-    const windowStart = roughOffset - windowSecs;
-    if (roughOffset + matchSecs + windowSecs <= 0) throw new Error(OUTSIDE);
+// Both tracks as matching compares them: the first `seconds` of the video's sound, and the recording from
+// `windowStart` for that long plus `windowSecs` either side, with engine noise filtered out.
+async function readTracks(readVideo, readRecording, windowStart, windowSecs, seconds, report) {
 
     report('Reading video audio', 0);
-    const camera = await readAudio(readVideo, 0, matchSecs, MATCH_RATE, 1);
+    const camera = await readAudio(readVideo, 0, seconds, MATCH_RATE, 1);
     const clip = camera.data[0].subarray(0, camera.end);
     if (!clip.length) throw new Error('This video has no sound to match.');
 
@@ -148,10 +147,21 @@ async function findOffset(readVideo, readRecording, roughOffset, windowSecs, mat
     // The filter rings into the padding. Keep it silent, or matching would judge that faint ringing as real sound
     recording.data[0].fill(0, 0, recording.start);
     recording.data[0].fill(0, recording.end);
-    const { lag, confidence } = findLag(recording.data[0], clip, {
+    return { clip, recording: recording.data[0] };
+}
+
+// Finds where the start of the video sits inside the recording, in seconds. Same method as main.py.
+// matchSecs is the video audio to use: never more than the clip holds, so the search window is not widened.
+async function findOffset(readVideo, readRecording, roughOffset, windowSecs, matchSecs, report) {
+    const windowStart = roughOffset - windowSecs;
+    if (roughOffset + matchSecs + windowSecs <= 0) throw new Error(OUTSIDE);
+    const tracks = await readTracks(readVideo, readRecording, windowStart, windowSecs, matchSecs, report);
+    const { lag, confidence, curve, mean } = findLag(tracks.recording, tracks.clip, {
+        curveStep: CURVE_STEP,
         onProgress: (done) => report('Matching', 0.45 + 0.3 * done),
     });
-    return { offset: windowStart + lag / MATCH_RATE, confidence };
+    const graph = { curve, mean, binSecs: CURVE_STEP / MATCH_RATE, windowStart, windowSecs };
+    return { offset: windowStart + lag / MATCH_RATE, confidence, graph };
 }
 
 // Writes into the browser's private file storage where possible, so large videos do not sit in memory.
@@ -272,8 +282,12 @@ async function sync(job, report) {
         const readVideo = await audioReader(videoAudio, job.video);
         const readRecording = await audioReader(recordingAudio, job.recording);
         const rough = (job.videoDate - job.recordingStart) / 1000;
-        const matchSecs = Math.min(job.matchSecs || Infinity, await videoAudio.computeDuration());
-        const { offset, confidence } = await findOffset(readVideo, readRecording, rough, job.windowSecs, matchSecs, report);
+        let { offset } = job; // set when picked by hand
+        let confidence = null, graph = null;
+        if (offset === undefined) {
+            const matchSecs = Math.min(job.matchSecs || Infinity, await videoAudio.computeDuration());
+            ({ offset, confidence, graph } = await findOffset(readVideo, readRecording, rough, job.windowSecs, matchSecs, report));
+        }
 
         const pad = job.padding;
         const duration = pad ? await video.computeDuration() : await videoAudio.computeDuration();
@@ -336,7 +350,7 @@ async function sync(job, report) {
             date: new Date(job.videoDate), dateText: job.dateText, override: job.dateEdited,
         });
         blob = await replaceMoov(blob, moov);
-        return { blob, offset, confidence };
+        return { blob, offset, confidence, graph };
     } catch (error) {
         await target?.discard();
         throw error;
@@ -346,11 +360,31 @@ async function sync(job, report) {
     }
 }
 
+// The sound "Adjust by hand" draws and plays: the whole video's, and the recording around it.
+async function tracks(job, report) {
+    const video = open(job.video);
+    const recording = open(job.recording);
+    try {
+        const videoAudio = await video.getPrimaryAudioTrack();
+        const recordingAudio = await recording.getPrimaryAudioTrack();
+        const read = await readTracks(await audioReader(videoAudio, job.video),
+            await audioReader(recordingAudio, job.recording), job.windowStart, job.windowSecs,
+            await videoAudio.computeDuration(), report);
+        return { camera: read.clip.slice(), recording: read.recording };
+    } finally {
+        video.dispose();
+        recording.dispose();
+    }
+}
+
 self.onmessage = async ({ data: { id, type, job, file } }) => {
     const report = (text, fraction) => self.postMessage({ id, type: 'progress', text, fraction });
     try {
-        const result = type === 'probe' ? await probe(file) : await sync(job, report);
-        self.postMessage({ id, type: 'done', result });
+        const result = type === 'probe' ? await probe(file)
+            : type === 'tracks' ? await tracks(job, report) : await sync(job, report);
+        // Hand the big arrays over instead of copying them.
+        const transfer = [result.camera, result.recording, result.graph?.curve].flatMap((a) => (a ? [a.buffer] : []));
+        self.postMessage({ id, type: 'done', result }, transfer);
     } catch (error) {
         self.postMessage({ id, type: 'error', message: error?.message || String(error) });
     }

@@ -8,7 +8,7 @@
     const $ = (id) => document.getElementById(id);
 
     function lockForm(locked) {
-        for (const control of document.querySelectorAll('#form input, #start')) control.disabled = locked;
+        for (const control of document.querySelectorAll('#form input, #start, #form .manual')) control.disabled = locked;
     }
 
     if (!window.Worker || !window.AudioDecoder || !window.AudioEncoder && !window.WebAssembly) {
@@ -210,6 +210,7 @@
     }
 
     function showResult(video, { blob, offset, confidence }) {
+        const byHand = confidence === null;
         const name = `${video.file.name.replace(/\.[^.]+$/, '')}_merged.mp4`;
         const file = new File([blob], name, { type: 'video/mp4' });
         video.url = URL.createObjectURL(file);
@@ -218,8 +219,9 @@
             element('b', { textContent: value }), element('span', { textContent: label }));
         video.status.replaceChildren(element('div', { className: 'stats' },
             stat(duration(offset), 'Starts this far into the recording'),
-            stat(`${Number.isFinite(confidence) ? confidence.toFixed(1) : 0}×`, 'Match strength')));
-        if (!(confidence >= MIN_CONFIDENCE)) {
+            byHand ? stat('By hand', 'Position you picked')
+                : stat(`${Number.isFinite(confidence) ? confidence.toFixed(1) : 0}×`, 'Match strength')));
+        if (!byHand && !(confidence >= MIN_CONFIDENCE)) {
             video.status.append(
                 element('span', { className: 'badge', textContent: 'Weak match' }),
                 element('p', {
@@ -237,7 +239,13 @@
             }));
             actions.append(share);
         }
-        video.status.append(actions);
+        video.status.append(actions, manualButton(video));
+    }
+
+    function manualButton(video) {
+        const button = element('button', { type: 'button', className: 'manual', textContent: 'Adjust by hand', disabled: busy });
+        button.addEventListener('click', () => adjust(video));
+        return button;
     }
 
     let busy = false;
@@ -257,50 +265,91 @@
             return;
         }
 
-        busy = true;
-        lockForm(true);
-        $('start').textContent = 'Starting…';
-        // Phones stop background work, so keep the screen on while processing.
-        const wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
         let failed = 0;
-
-        for (const [index, video] of videos.entries()) {
-            $('start').textContent = `Syncing ${index + 1} of ${videos.length}. Keep this page open.`;
-            discardResult(video);
-            video.status.replaceChildren();
-            try {
-                const videoDate = parseDate(video.input.value);
-                if (videoDate === null) throw new Error('Enter when this video was filmed.');
-                const dateText = normalizeDate(video.input.value);
-                video.progress.hidden = false;
-                video.progress.value = 0;
-                video.outputName = `${OUTPUT_PREFIX}${Date.now()}-${index}.mp4`;
-                const result = await ask({
-                    type: 'sync',
-                    job: {
+        await whileBusy(async () => {
+            for (const [index, video] of videos.entries()) {
+                $('start').textContent = `Syncing ${index + 1} of ${videos.length}. Keep this page open.`;
+                video.analysis = null;
+                const ok = await run(video, () => {
+                    const videoDate = parseDate(video.input.value);
+                    if (videoDate === null) throw new Error('Enter when this video was filmed.');
+                    const dateText = normalizeDate(video.input.value);
+                    return {
                         ...settings,
                         video: video.file,
                         videoDate,
                         dateText,
                         dateEdited: dateText !== video.detected,
-                        outputName: video.outputName,
-                    },
-                }, ({ text, fraction }) => {
-                    video.progress.value = fraction;
-                    if (video.status.textContent !== text) video.status.textContent = text;
+                    };
                 });
-                showResult(video, result);
-            } catch (error) {
-                failed++;
-                video.status.replaceChildren(element('p', { className: 'error', textContent: error.message }));
+                if (!ok) failed++;
             }
-            video.progress.hidden = true;
-        }
+        });
+        if (failed) $('formError').textContent = `${failed} of ${videos.length} videos failed. Each one says why.`;
+    });
 
+    async function whileBusy(work) {
+        busy = true;
+        lockForm(true);
+        $('start').textContent = 'Starting…';
+        // Phones stop background work, so keep the screen on while processing.
+        const wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+        await work();
         await wakeLock?.release().catch(() => { });
         busy = false;
         lockForm(false);
         $('start').textContent = 'Sync videos';
-        if (failed) $('formError').textContent = `${failed} of ${videos.length} videos failed. Each one says why.`;
-    });
+    }
+
+    // Makes one video's output. `makeJob` may throw with the reason it cannot.
+    async function run(video, makeJob) {
+        discardResult(video);
+        video.status.replaceChildren();
+        let ok = true;
+        try {
+            const job = makeJob();
+            video.progress.hidden = false;
+            video.progress.value = 0;
+            video.outputName = `${OUTPUT_PREFIX}${Date.now()}-${videos.indexOf(video)}.mp4`;
+            const result = await ask({ type: 'sync', job: { ...job, outputName: video.outputName } },
+                ({ text, fraction }) => {
+                    video.progress.value = fraction;
+                    if (video.status.textContent !== text) video.status.textContent = text;
+                });
+            // Kept so the position can be adjusted by hand: what was searched, and where it was put.
+            if (result.graph) {
+                video.analysis = { job, graph: result.graph, auto: result.offset, confidence: result.confidence };
+            }
+            video.analysis.offset = result.offset;
+            // Going back to the automatic position is not "by hand": show its strength, and any warning, again.
+            if (result.offset === video.analysis.auto) result.confidence = video.analysis.confidence;
+            showResult(video, result);
+        } catch (error) {
+            ok = false;
+            video.status.replaceChildren(element('p', { className: 'error', textContent: error.message }));
+            if (video.analysis) video.status.append(manualButton(video));
+        }
+        video.progress.hidden = true;
+        return ok;
+    }
+
+    async function adjust(video) {
+        const { job, graph, auto, offset } = video.analysis;
+        const picked = await window.WaveSyncManual.open({
+            ...graph,
+            file: video.file,
+            auto,
+            offset,
+            load: (onProgress) => ask({
+                type: 'tracks',
+                job: { video: job.video, recording: job.recording, windowStart: graph.windowStart, windowSecs: graph.windowSecs },
+            }, onProgress),
+        });
+        if (picked === null || picked === offset || busy) return; // nothing to remake
+        $('formError').textContent = '';
+        await whileBusy(async () => {
+            $('start').textContent = 'Syncing at your position. Keep this page open.';
+            await run(video, () => ({ ...job, offset: picked }));
+        });
+    }
 })();
