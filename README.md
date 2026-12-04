@@ -18,9 +18,49 @@ network address over `http://` will be told the browser is unsupported, so test 
 
 ## Deploy
 
-Upload this folder's contents to `/httpdocs/wavesync`, without `tests/` and without `.git/`, which would publish
-the repository's history. Cloudflare and browsers cache the scripts for four hours, so after replacing files,
-purge them in Cloudflare and reload the page, or old and new scripts mix.
+    node deploy/deploy.mjs           # check only, writes nothing
+    node deploy/deploy.mjs deploy    # upload, purge Cloudflare, verify
+
+Both need Node 22 or later, Git, curl, a clean `main` branch and a `.env.deploy` file in this folder.
+`--skip-tests` skips the test run.
+
+The script uploads the Git-tracked files named in `DEPLOY_FILES` over FTPS, HTML last, and never deletes anything
+on the server. It purges only the cache under `SITE_URL`. Browsers keep the scripts for up to four hours, so reload
+the page after a deploy, or old and new scripts can mix.
+
+The script holds nothing specific to this project, so it can be copied to another one with its own `.env.deploy`.
+It has no version check and no service worker handling.
+
+### Settings
+
+Save this as `.env.deploy` and fill it in. Git ignores it; never commit real values. Keep each value in single quotes.
+
+```sh
+# Public address of the deployed folder, ending in /.
+SITE_URL='https://example.com/app/'
+
+# FTPS server. FTP_HOST must match the server's certificate.
+FTP_HOST='ftp.example.com'
+# Optional: IP address to connect to, if FTP_HOST resolves elsewhere (for example to a CDN).
+FTP_ADDRESS=''
+FTP_USERNAME=''
+FTP_PASSWORD=''
+# Folder on the server, relative to the FTP account's home.
+FTP_REMOTE_DIR='app'
+
+# Cloudflare client v4 API base, ending in /. The token needs cache purge permission on the zone.
+CF_API_URL='https://api.cloudflare.com/client/v4/'
+CF_ZONE_ID=''
+CF_API_TOKEN=''
+
+# Files and folders to upload, separated by spaces.
+DEPLOY_FILES='index.html styles.css app.js manual.js worker.js dsp.js mp4meta.js alac.js vendor'
+# Text the server's current index.html must contain. Stops a deploy into the wrong folder.
+SITE_MARKER='<title>WaveSync</title>'
+TEST_COMMAND='node --test'
+# Optional: path:header-name pairs the live site must serve, separated by spaces.
+REQUIRE_HEADERS='worker.js:content-security-policy'
+```
 
 ## Files
 
