@@ -189,19 +189,47 @@ label.field {
 }
 
 input[type="text"],
-input[type="number"] {
+input[type="number"],
+input[type="datetime-local"] {
     width: 100%;
     min-height: 36px;
-    padding: 6px 10px;
+    padding: 8px 12px;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
     color: var(--text);
     font: 13px var(--mono);
 }
 
-input[aria-invalid="true"] {
+/* Focus as in Contrails: the field's own edge turns blue. The focus ring sits on that edge instead of around it. */
+input[type="text"]:focus,
+input[type="number"]:focus,
+input[type="datetime-local"]:focus {
+    border-color: var(--accent);
+    outline-offset: -1px;
+}
+
+/* After the focus rule, so a bad value stays red while it is being typed. */
+input[aria-invalid="true"],
+input[aria-invalid="true"]:focus {
     border-color: var(--danger);
+    outline-color: var(--danger);
+}
+
+/* iOS ignores the width of date fields, and collapses empty ones, unless their native look is off. */
+input[type="datetime-local"] {
+    display: block;
+    min-width: 0;
+    margin-top: 4px;
+    appearance: none;
+}
+
+input[type="datetime-local"]::-webkit-date-and-time-value {
+    text-align: left;
+}
+
+.picker {
+    margin-bottom: 4px;
 }
 
 /* The real file input covers the dashed box, so clicking and dropping files both work. */
@@ -492,7 +520,8 @@ footer p+p {
 @media (pointer: coarse) {
 
     input[type="text"],
-    input[type="number"] {
+    input[type="number"],
+    input[type="datetime-local"] {
         min-height: 44px;
         font-size: 16px;
     }
@@ -527,7 +556,8 @@ footer p+p {
         padding: 8px;
     }
 
-    input[type="text"] {
+    input[type="text"],
+    input[type="datetime-local"] {
         padding-inline: 6px;
     }
 }

@@ -2,7 +2,7 @@
 (function () {
     'use strict';
 
-    const { parseDuration, normalizeDate, parseDate } = window.WaveSyncDSP;
+    const { parseDuration, normalizeDate, parseDate, pickedDate } = window.WaveSyncDSP;
     const MIN_CONFIDENCE = 5; // same as main.py: best score against the average score
     const OUTPUT_PREFIX = 'wavesync-';
     const $ = (id) => document.getElementById(id);
@@ -78,6 +78,38 @@
             : 'No date found in the file. Type it, ending with Z or an offset such as +13:00.';
     }
 
+    // A native date and time picker under a text date field. The text stays what is used: the picker only writes
+    // into it, in the zone the text already has. Returns the function to call after code changes the text.
+    function addPicker(input, note) {
+        const picker = element('input', { type: 'datetime-local', step: '1', max: '9999-12-31T23:59:59' });
+        const caption = element('span');
+        let zone = ''; // the typed or detected text's zone; empty means this device's
+
+        function follow() {
+            const iso = normalizeDate(input.value);
+            zone = iso?.slice(19) ?? '';
+            picker.value = iso?.slice(0, 19) ?? '';
+            const name = zone === 'Z' ? 'UTC' : zone ? `UTC${zone}` : "this device's time";
+            caption.textContent = `Or pick it, in ${name}`;
+        }
+
+        function show(source) {
+            dateNote(input, note, source);
+            follow();
+        }
+
+        input.after(element('label', { className: 'field picker' }, caption, picker));
+        input.addEventListener('input', () => show());
+        picker.addEventListener('input', () => {
+            const picked = pickedDate(picker.value, zone);
+            if (!picked) return; // not all filled in yet
+            input.value = picked;
+            dateNote(input, note);
+        });
+        follow();
+        return show;
+    }
+
     async function readDate(file) {
         try {
             return (await ask({ type: 'probe', file })).date;
@@ -94,6 +126,7 @@
         input.parentElement.classList.toggle('chosen', chosen !== '');
     }
 
+    const showRecordingDate = addPicker($('recordingStart'), $('recordingNote'));
     let recordingDetected = '';
     $('recording').addEventListener('change', async () => {
         const file = $('recording').files[0];
@@ -106,12 +139,10 @@
         if ($('recording').files[0] !== file) return;
         recordingDetected = date?.text || '';
         input.value = recordingDetected;
-        dateNote(input, $('recordingNote'), date?.source);
+        showRecordingDate(date?.source);
         // Some recorder apps store when the recording stopped, which would put every search in the wrong place.
         if (date) $('recordingNote').textContent += ' Check this is when it started, not when it ended.';
     });
-
-    $('recordingStart').addEventListener('input', () => dateNote($('recordingStart'), $('recordingNote')));
 
     // Frees the memory and storage held by a video's previous result.
     function discardResult(video) {
@@ -137,11 +168,11 @@
             const status = element('div', { className: 'status' });
             status.setAttribute('aria-live', 'polite');
             const video = { file, input, note, progress, status, detected: '', url: null, outputName: '' };
-            input.addEventListener('input', () => dateNote(input, note));
             video.row = element('li', {},
                 element('p', { className: 'name', textContent: file.name }),
                 element('label', { htmlFor: input.id, className: 'field', textContent: 'Filmed at' }),
                 input, note, progress, status);
+            video.showDate = addPicker(input, note);
             return video;
         });
         $('videoList').replaceChildren(...videos.map((video) => video.row));
@@ -152,7 +183,7 @@
             if (video.input.value) continue; // the user typed one while we were reading
             video.detected = date?.text || '';
             video.input.value = video.detected;
-            dateNote(video.input, video.note, date?.source);
+            video.showDate(date?.source);
         }
     });
 

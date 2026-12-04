@@ -26,6 +26,18 @@
         return iso === null ? null : Date.parse(iso);
     }
 
+    // A datetime-local value has no zone, so add one: `zone` ("Z" or "+13:00"), else this device's on that date.
+    function pickedDate(value, zone) {
+        const wall = value.length === 16 ? `${value}:00` : value.slice(0, 19);
+        let suffix = zone;
+        if (!suffix) {
+            const minutes = -new Date(wall).getTimezoneOffset();
+            const two = (n) => String(Math.floor(n)).padStart(2, '0');
+            suffix = `${minutes < 0 ? '-' : '+'}${two(Math.abs(minutes) / 60)}:${two(Math.abs(minutes) % 60)}`;
+        }
+        return normalizeDate(wall + suffix);
+    }
+
     // 4th order Butterworth high-pass run forwards then backwards, like scipy filtfilt. Works in place.
     function highpass(data, rate, cutoff = 300) {
         const w = 2 * Math.PI * cutoff / rate;
@@ -307,7 +319,7 @@
         return { lag: place, confidence: heard ? peak / (sum / heard) : 0 };
     }
 
-    const api = { parseDuration, normalizeDate, parseDate, highpass, concat, Resampler, findLag };
+    const api = { parseDuration, normalizeDate, parseDate, pickedDate, highpass, concat, Resampler, findLag };
     if (typeof module === 'object' && module.exports) module.exports = api;
     else root.WaveSyncDSP = api;
 })(globalThis);

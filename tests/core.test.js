@@ -54,6 +54,24 @@ test('parseDate refuses missing zones and nonsense', () => {
     assert.strictEqual(dsp.parseDate(''), null);
 });
 
+test('pickedDate keeps the zone it is given and fills in missing seconds', () => {
+    assert.strictEqual(dsp.pickedDate('2026-11-27T04:27:00', 'Z'), '2026-11-27T04:27:00Z');
+    assert.strictEqual(dsp.pickedDate('2026-11-27T17:27', '+13:00'), '2026-11-27T17:27:00+13:00');
+    assert.strictEqual(dsp.pickedDate('2026-11-27T17:27:05.000', '-05:30'), '2026-11-27T17:27:05-05:30');
+});
+
+test('pickedDate uses this device\'s zone when given none', () => {
+    for (const wall of ['2026-01-15T12:00:00', '2026-07-15T12:00:00']) {
+        assert.strictEqual(dsp.parseDate(dsp.pickedDate(wall, '')), new Date(wall).getTime());
+    }
+});
+
+test('pickedDate gives nothing for an unfinished or impossible date', () => {
+    assert.strictEqual(dsp.pickedDate('', 'Z'), null);
+    assert.strictEqual(dsp.pickedDate('', ''), null);
+    assert.strictEqual(dsp.pickedDate('20260-11-27T17:27', 'Z'), null);
+});
+
 test('highpass removes engine-range rumble and keeps speech range', () => {
     const low = dsp.highpass(sine(60, RATE, RATE), RATE);
     const high = dsp.highpass(sine(1500, RATE, RATE), RATE);
