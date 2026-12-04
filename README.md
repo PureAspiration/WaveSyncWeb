@@ -18,8 +18,9 @@ network address over `http://` will be told the browser is unsupported, so test 
 
 ## Deploy
 
-Upload this folder to `/httpdocs/wavesync`, without `tests/`. Cloudflare and browsers cache the scripts for
-four hours, so after replacing files, purge them in Cloudflare and reload the page, or old and new scripts mix.
+Upload this folder's contents to `/httpdocs/wavesync`, without `tests/` and without `.git/`, which would publish
+the repository's history. Cloudflare and browsers cache the scripts for four hours, so after replacing files,
+purge them in Cloudflare and reload the page, or old and new scripts mix.
 
 ## Files
 
