@@ -144,9 +144,10 @@ async function findOffset(readVideo, readRecording, roughOffset, windowSecs, mat
     report('Filtering engine noise', 0.4);
     highpass(clip, MATCH_RATE);
     highpass(recording.data[0], MATCH_RATE);
+    // The filter rings into the padding. Keep it silent, or matching would judge that faint ringing as real sound
+    recording.data[0].fill(0, 0, recording.start);
+    recording.data[0].fill(0, recording.end);
     const { lag, confidence } = findLag(recording.data[0], clip, {
-        audioStart: recording.start,
-        audioEnd: recording.end,
         onProgress: (done) => report('Matching', 0.45 + 0.3 * done),
     });
     return { offset: windowStart + lag / MATCH_RATE, confidence };

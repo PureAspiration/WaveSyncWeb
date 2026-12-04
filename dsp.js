@@ -167,43 +167,34 @@
         return { forward, inverse };
     }
 
-    /**
-     * Where does `clip` best match inside `recording`? Overlap-save cross-correlation, so memory stays
-     * small however long the recording is. Confidence is peak / mean magnitude, as in main.py.
-     * audioStart/audioEnd bound the real audio; lags that only see padded silence are left out of the mean.
-     */
-    function findLag(recording, clip, options = {}) {
-        const { audioStart = 0, audioEnd = recording.length, onProgress } = options;
-        const m = clip.length;
-        const lags = recording.length - m + 1;
-        if (m === 0 || lags < 1) throw new Error('The video is longer than the audio searched.');
+    function energyOf(data, from, length) {
+        let sum = 0;
+        for (let i = from; i < from + length; i++) sum += data[i] * data[i];
+        return sum;
+    }
 
-        let size = options.fftSize || 65536;
+    // Calls emit(k, value) for k from `from` to `to` in order: the cross-correlation of `piece` with the
+    // recording starting at k. Overlap-save, so memory stays small however long the recording is.
+    function correlate(recording, piece, from, to, fftSize, emit) {
+        const m = piece.length;
+        let size = fftSize || 65536;
         while (size < 2 * m) size *= 2;
         const step = size - m + 1;
         const fft = createFFT(size);
 
-        const clipRe = new Float64Array(size);
-        const clipIm = new Float64Array(size);
-        clipRe.set(clip);
-        fft.forward(clipRe, clipIm);
+        const pieceRe = new Float64Array(size);
+        const pieceIm = new Float64Array(size);
+        pieceRe.set(piece);
+        fft.forward(pieceRe, pieceIm);
 
         const re = new Float64Array(size);
         const im = new Float64Array(size);
-        let peak = 0, lag = 0, sum = 0, count = 0;
-
-        function scan(values, start) {
-            const end = Math.min(step, lags - start);
-            for (let i = 0; i < end; i++) {
-                const k = start + i;
-                const magnitude = Math.abs(values[i]);
-                if (magnitude > peak) { peak = magnitude; lag = k; }
-                if (k + m > audioStart && k < audioEnd) { sum += magnitude; count++; }
-            }
-        }
+        const scan = (values, start) => {
+            for (let i = 0, end = Math.min(step, to - start + 1); i < end; i++) emit(start + i, values[i]);
+        };
 
         // Two real blocks share one complex FFT: one in the real part, the next in the imaginary part.
-        for (let start = 0; start < lags; start += 2 * step) {
+        for (let start = from; start <= to; start += 2 * step) {
             re.fill(0);
             im.fill(0);
             re.set(recording.subarray(start, start + size));
@@ -211,16 +202,109 @@
             fft.forward(re, im);
             for (let i = 0; i < size; i++) {
                 const a = re[i], b = im[i];
-                re[i] = a * clipRe[i] + b * clipIm[i];
-                im[i] = b * clipRe[i] - a * clipIm[i];
+                re[i] = a * pieceRe[i] + b * pieceIm[i];
+                im[i] = b * pieceRe[i] - a * pieceIm[i];
             }
             fft.inverse(re, im);
             scan(re, start);
-            if (start + step < lags) scan(im, start + step);
-            onProgress?.(Math.min(1, (start + 2 * step) / lags));
+            if (start + step <= to) scan(im, start + step);
+        }
+    }
+
+    /**
+     * Where does the video start inside `recording`? The same method as find_offset_filtered in main.py.
+     *
+     * The clip is matched in pieces (10 s at 16 kHz by default). A piece's similarity at a position is its
+     * correlation divided by how loud the recording is there, so a loud stretch cannot win by loudness alone:
+     * 0 is unrelated, 1 identical. A position scores the sum over the pieces, and each piece may sit `leeway`
+     * samples (10 ms) early or late, because camera and recorder drift, which would cancel one long match.
+     * Confidence is the best score over the average score. Silence, including padding, must be exact zeros.
+     */
+    function findLag(recording, clip, options = {}) {
+        const { pieceLength = 160000, leeway = 160, fftSize, onProgress } = options;
+        const lags = recording.length - clip.length + 1;
+        if (clip.length === 0 || lags < 1) throw new Error('The video is longer than the audio searched.');
+
+        const count = Math.max(1, Math.floor(clip.length / pieceLength + 0.5));
+        const size = Math.floor(clip.length / count);
+        const pieces = Array.from({ length: count }, (_, i) => {
+            const data = clip.subarray(i * size, (i + 1) * size);
+            return { data, at: i * size, energy: energyOf(data, 0, size) };
+        });
+        // Quieter than this counts as silence. The running sum below is never exactly zero again after sound.
+        const floor = energyOf(recording, 0, recording.length) / recording.length * size * 1e-6;
+        const similarity = (dot, energy, piece) => (
+            energy > floor && piece.energy > 0 ? Math.abs(dot) / Math.sqrt(energy * piece.energy) : 0);
+
+        // shortcut: one score per sample position is held in memory, as much as the recording itself takes;
+        // switch to a rolling buffer if long search windows run out of memory on phones.
+        const scores = new Float32Array(lags);
+
+        // Calls emit(k, similarity of `piece` to the recording at k) for k from `from` to `to` in order.
+        function compare(piece, from, to, emit) {
+            let energy = energyOf(recording, from, size);
+            correlate(recording, piece.data, from, to, fftSize, (k, dot) => {
+                if (k > from) {
+                    const entering = recording[k + size - 1], leaving = recording[k - 1];
+                    energy += entering * entering - leaving * leaving;
+                }
+                emit(k, similarity(dot, energy, piece));
+            });
         }
 
-        return { lag, confidence: peak / (sum / count) };
+        // The best similarity within `leeway` of each position, kept in a sliding-maximum queue.
+        let capacity = 1;
+        while (capacity < 2 * leeway + 2) capacity *= 2;
+        const queueAt = new Int32Array(capacity);
+        const queueValue = new Float64Array(capacity);
+        const mask = capacity - 1;
+
+        pieces.forEach((piece, index) => {
+            const first = Math.max(0, piece.at - leeway);
+            const last = Math.min(recording.length - size, piece.at + lags - 1 + leeway);
+            let head = 0, tail = 0;
+
+            const add = (centre) => { // adds the queue's maximum to the position centred on `centre`
+                while (queueAt[head & mask] < centre - leeway) head++;
+                const lag = centre - piece.at;
+                if (lag >= 0 && lag < lags) scores[lag] += queueValue[head & mask];
+            };
+
+            compare(piece, first, last, (k, value) => {
+                while (tail > head && queueValue[(tail - 1) & mask] <= value) tail--;
+                queueAt[tail & mask] = k;
+                queueValue[tail & mask] = value;
+                tail++;
+                if (k - leeway >= first) add(k - leeway);
+                if (((k - first) & 0xfffff) === 0) onProgress?.((index + (k - first) / (last - first + 1)) / count);
+            });
+            for (let centre = Math.max(first, last - leeway + 1); centre <= piece.at + lags - 1; centre++) add(centre);
+        });
+
+        let peak = 0, best = 0, sum = 0, heard = 0;
+        for (let i = 0; i < lags; i++) {
+            const score = scores[i];
+            if (score > peak) { peak = score; best = i; }
+            if (score > 0) { sum += score; heard++; }
+        }
+
+        // The leeway flattens the top of the peak, so take the exact position from the pieces themselves:
+        // their median, counting the ones that match well for more.
+        const places = pieces.map((piece) => {
+            const from = Math.max(0, best + piece.at - leeway);
+            const to = Math.min(recording.length - size, best + piece.at + leeway);
+            let place = from - piece.at, weight = -1;
+            compare(piece, from, to, (k, value) => {
+                if (value > weight) { weight = value; place = k - piece.at; }
+            });
+            return { place, weight };
+        }).sort((a, b) => a.place - b.place);
+        const half = places.reduce((total, p) => total + p.weight, 0) / 2;
+        let running = 0;
+        const { place } = places.find((p) => (running += p.weight) >= half);
+        onProgress?.(1);
+
+        return { lag: place, confidence: heard ? peak / (sum / heard) : 0 };
     }
 
     const api = { parseDuration, normalizeDate, parseDate, highpass, concat, Resampler, findLag };

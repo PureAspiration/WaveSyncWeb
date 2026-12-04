@@ -3,7 +3,7 @@
     'use strict';
 
     const { parseDuration, normalizeDate, parseDate } = window.WaveSyncDSP;
-    const MIN_CONFIDENCE = 10;
+    const MIN_CONFIDENCE = 5; // same as main.py: best score against the average score
     const OUTPUT_PREFIX = 'wavesync-';
     const $ = (id) => document.getElementById(id);
 

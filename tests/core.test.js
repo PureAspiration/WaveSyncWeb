@@ -91,42 +91,115 @@ test('resampler gives the same result when fed in uneven chunks', () => {
     assert.deepStrictEqual(dsp.concat(parts), expected);
 });
 
+// ── Matching ────────────────────────────────────────────────────────────────
+
+const WEAK = 5; // MIN_CONFIDENCE in app.js
+const SIZES = { pieceLength: 5000, leeway: 20 };
+
+function add(target, at, source, gain) {
+    for (let i = 0; i < source.length; i++) target[at + i] += gain * source[i];
+}
+
+// `shared` is what both devices hear; the camera adds noise of its own. The seeds are far apart because
+// noise() gives related sequences for small related seeds such as 1, 2 and 3.
+function scene() {
+    const shared = noise(30000, 104729);
+    const camera = noise(30000, 15485863);
+    add(camera, 0, shared, 1);
+    return { shared, camera, recording: noise(200000, 899809343) };
+}
+
 test('findLag locates a clip in a long recording, across FFT blocks', () => {
     const recording = noise(300000);
     for (const lag of [0, 17, 123456, 300000 - 5000]) {
         const clip = recording.slice(lag, lag + 5000);
-        const result = dsp.findLag(recording, clip, { fftSize: 16384 });
+        const result = dsp.findLag(recording, clip, { pieceLength: 1000, leeway: 20, fftSize: 4096 });
         assert.strictEqual(result.lag, lag);
-        assert.ok(result.confidence > 10, `confidence ${result.confidence}`);
+        assert.ok(result.confidence > WEAK, `confidence ${result.confidence}`);
     }
 });
 
-test('findLag matches a brute-force correlation, including confidence', () => {
+test('findLag matches the same method written out directly', () => {
     const recording = noise(3000, 5);
     const clip = noise(256, 9);
-    const magnitudes = [];
-    for (let k = 0; k <= recording.length - clip.length; k++) {
-        let sum = 0;
-        for (let i = 0; i < clip.length; i++) sum += recording[k + i] * clip[i];
-        magnitudes.push(Math.abs(sum));
-    }
-    const peak = Math.max(...magnitudes);
-    const mean = magnitudes.reduce((a, b) => a + b) / magnitudes.length;
-    const result = dsp.findLag(recording, clip, { fftSize: 1024 });
-    assert.strictEqual(result.lag, magnitudes.indexOf(peak));
-    assert.ok(Math.abs(result.confidence - peak / mean) < 1e-6);
+    add(clip, 0, recording.slice(1700, 1956), 0.8);
+    for (let i = 600; i < 900; i++) recording[i] *= 20;
+    const size = 64, count = 4, leeway = 5, lags = recording.length - clip.length + 1;
+
+    const similarity = (i, k) => {
+        let dot = 0, a = 0, b = 0;
+        for (let n = 0; n < size; n++) {
+            const x = recording[k + n], y = clip[i * size + n];
+            dot += x * y; a += x * x; b += y * y;
+        }
+        return Math.abs(dot) / Math.sqrt(a * b);
+    };
+    const near = (i, lag) => {
+        let best = { value: -1, place: 0 };
+        const from = Math.max(0, lag + i * size - leeway);
+        for (let k = from; k <= Math.min(recording.length - size, lag + i * size + leeway); k++) {
+            const value = similarity(i, k);
+            if (value > best.value) best = { value, place: k - i * size };
+        }
+        return best;
+    };
+    const pieces = [0, 1, 2, 3];
+    const scores = Array.from({ length: lags }, (_, lag) => pieces.reduce((sum, i) => sum + near(i, lag).value, 0));
+    const peak = Math.max(...scores);
+    const mean = scores.reduce((x, y) => x + y) / lags;
+    const places = pieces.map((i) => near(i, scores.indexOf(peak))).sort((x, y) => x.place - y.place);
+    const half = places.reduce((sum, p) => sum + p.value, 0) / 2;
+    let running = 0;
+    const expected = places.find((p) => (running += p.value) >= half).place;
+
+    const result = dsp.findLag(recording, clip, { pieceLength: size, leeway, fftSize: 128 });
+    assert.strictEqual(count, Math.floor(clip.length / size + 0.5));
+    assert.strictEqual(result.lag, expected);
+    assert.ok(Math.abs(result.confidence - peak / mean) < 1e-4, `${result.confidence} against ${peak / mean}`);
+});
+
+test('findLag is not fooled by a loud unrelated stretch', () => {
+    const { shared, camera, recording } = scene();
+    add(recording, 50000, shared, 0.3);
+    for (let i = 120000; i < 180000; i++) recording[i] *= 20;
+    const result = dsp.findLag(recording, camera, SIZES);
+    assert.strictEqual(result.lag, 50000);
+    assert.ok(result.confidence >= WEAK, `confidence ${result.confidence}`);
+});
+
+test('findLag allows for small timing differences between pieces', () => {
+    const { shared, camera, recording } = scene();
+    // Each piece sits 3 samples later than the one before, next to a weaker copy with no such difference.
+    for (let i = 0; i < 6; i++) add(recording, 50000 + i * 5003, shared.slice(i * 5000, (i + 1) * 5000), 0.6);
+    add(recording, 130000, camera, 0.15);
+    const { lag } = dsp.findLag(recording, camera, SIZES);
+    assert.ok(Math.abs(lag - 50000) <= 15, `lag ${lag}`);
+});
+
+test('findLag finds a clip that starts before the recording does', () => {
+    const { shared, camera, recording } = scene();
+    recording.fill(0, 0, 10000);
+    add(recording, 10000, shared.slice(10000), 1);
+    assert.strictEqual(dsp.findLag(recording, camera, SIZES).lag, 0);
+});
+
+test('findLag takes a clip shorter than one piece', () => {
+    const recording = noise(50000);
+    assert.strictEqual(dsp.findLag(recording, recording.slice(20000, 23000), SIZES).lag, 20000);
 });
 
 test('findLag does not let padded silence inflate confidence', () => {
     const padded = new Float32Array(200000);
-    padded.set(noise(20000, 3), 150000);
-    const result = dsp.findLag(padded, noise(5000, 11), { audioStart: 150000, audioEnd: 170000 });
-    assert.ok(result.confidence < 10, `unrelated audio scored ${result.confidence}`);
+    padded.set(noise(40000, 3), 150000);
+    const result = dsp.findLag(padded, noise(30000, 11), SIZES);
+    assert.ok(result.confidence < WEAK, `unrelated audio scored ${result.confidence}`);
 });
 
-test('findLag reports no confidence for a silent clip', () => {
-    const result = dsp.findLag(noise(20000), new Float32Array(1000));
-    assert.ok(!(result.confidence >= 10));
+test('findLag reports no confidence for a silent clip or recording', () => {
+    for (const [recording, clip] of [[noise(20000), new Float32Array(1000)], [new Float32Array(20000), noise(1000)]]) {
+        const result = dsp.findLag(recording, clip, SIZES);
+        assert.strictEqual(result.confidence, 0);
+    }
 });
 
 // ── MP4 metadata ────────────────────────────────────────────────────────────
