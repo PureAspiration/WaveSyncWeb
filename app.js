@@ -194,9 +194,11 @@
         const recordingStart = parseDate($('recordingStart').value);
         if (recordingStart === null) throw new Error('Enter when the recording started, ending with Z or an offset.');
         const windowSecs = Number($('windowSecs').value);
-        const matchSecs = Number($('matchSecs').value);
+        // Empty means the whole clip, sent as 0. A number input also reads as empty when it holds a non-number.
+        const matchInput = $('matchSecs');
+        const matchSecs = matchInput.value === '' && !matchInput.validity.badInput ? 0 : Number(matchInput.value || NaN);
         if (!(windowSecs >= 1 && windowSecs <= 7200)) throw new Error('Search window must be from 1 to 7200 seconds.');
-        if (!(matchSecs >= 1 && matchSecs <= 600)) throw new Error('Video audio used must be from 1 to 600 seconds.');
+        if (!(matchSecs === 0 || matchSecs >= 1)) throw new Error('Video audio used must be at least 1 second, or empty.');
         return { recording, recordingStart, windowSecs, matchSecs, padding: parseDuration($('padding').value) };
     }
 

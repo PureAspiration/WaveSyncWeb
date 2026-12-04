@@ -70,15 +70,16 @@
                 </div>
                 <div class="setting">
                     <label for="windowSecs">Search window, seconds</label>
-                    <input id="windowSecs" type="number" value="1000" min="1" max="7200" step="1"
+                    <input id="windowSecs" type="number" value="600" min="1" max="7200" step="1"
                         aria-describedby="windowNote">
                     <p class="note" id="windowNote">How far either side of the expected time to look.</p>
                 </div>
                 <div class="setting">
                     <label for="matchSecs">Video audio used, seconds</label>
-                    <input id="matchSecs" type="number" value="60" min="1" max="600" step="1"
+                    <input id="matchSecs" type="number" placeholder="All" min="1" step="1"
                         aria-describedby="matchNote">
-                    <p class="note" id="matchNote">Taken from the start of each clip.</p>
+                    <p class="note" id="matchNote">Empty uses each whole clip, which is the most reliable. A number, such as
+                        60, uses only the start: faster, but a wrong match is more likely to pass without a warning.</p>
                 </div>
             </section>
 

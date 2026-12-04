@@ -128,6 +128,7 @@ async function readAudio(read, from, duration, rate, channels, onProgress) {
 }
 
 // Finds where the start of the video sits inside the recording, in seconds. Same method as main.py.
+// matchSecs is the video audio to use: never more than the clip holds, so the search window is not widened.
 async function findOffset(readVideo, readRecording, roughOffset, windowSecs, matchSecs, report) {
     const windowStart = roughOffset - windowSecs;
     if (roughOffset + matchSecs + windowSecs <= 0) throw new Error(OUTSIDE);
@@ -137,7 +138,7 @@ async function findOffset(readVideo, readRecording, roughOffset, windowSecs, mat
     const clip = camera.data[0].subarray(0, camera.end);
     if (!clip.length) throw new Error('This video has no sound to match.');
 
-    const recording = await readAudio(readRecording, windowStart, matchSecs + 2 * windowSecs, MATCH_RATE, 1,
+    const recording = await readAudio(readRecording, windowStart, clip.length / MATCH_RATE + 2 * windowSecs, MATCH_RATE, 1,
         (done) => report('Reading recording', 0.05 + 0.35 * done));
     if (recording.end <= recording.start) throw new Error(OUTSIDE);
 
@@ -271,7 +272,8 @@ async function sync(job, report) {
         const readVideo = await audioReader(videoAudio, job.video);
         const readRecording = await audioReader(recordingAudio, job.recording);
         const rough = (job.videoDate - job.recordingStart) / 1000;
-        const { offset, confidence } = await findOffset(readVideo, readRecording, rough, job.windowSecs, job.matchSecs, report);
+        const matchSecs = Math.min(job.matchSecs || Infinity, await videoAudio.computeDuration());
+        const { offset, confidence } = await findOffset(readVideo, readRecording, rough, job.windowSecs, matchSecs, report);
 
         const pad = job.padding;
         const duration = pad ? await video.computeDuration() : await videoAudio.computeDuration();
