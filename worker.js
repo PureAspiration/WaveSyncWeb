@@ -22,6 +22,8 @@ const CAMERA_VOLUME = 0.3;
 const AUDIO_BITRATE = 192000;
 const OUTSIDE = 'This video is outside the recording. Check both start times.';
 const CURVE_STEP = 16; // the match graph keeps one value per millisecond
+// shortcut: the largest video a phone may hold in memory is a cautious guess; raise it if phones cope with more.
+const PHONE_MEMORY_LIMIT = 150e6;
 
 const open = (file) => new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
 
@@ -169,7 +171,7 @@ async function findOffset(readVideo, readRecording, roughOffset, windowSecs, mat
 }
 
 // Writes into the browser's private file storage where possible, so large videos do not sit in memory.
-async function createTarget(name) {
+async function createTarget(name, videoBytes, phone) {
     try {
         const root = await navigator.storage.getDirectory();
         const handle = await root.getFileHandle(name, { create: true });
@@ -192,8 +194,13 @@ async function createTarget(name) {
                 await root.removeEntry(name).catch(() => { });
             },
         };
-    } catch {
-        // shortcut: without private storage the whole output is held in memory; fine up to a few hundred MB.
+    } catch (error) {
+        // Without private storage the whole output is held in memory. A phone kills the page for that, so say so.
+        if (phone && videoBytes > PHONE_MEMORY_LIMIT) {
+            throw new Error('This video is too large to save without the browser\'s private storage. '
+                + 'Turn off Private Browsing or free some space on this device, then try again. '
+                + `(Storage error: ${error.name})`);
+        }
         const target = new BufferTarget();
         return { target, file: async () => new Blob([target.buffer]), discard: async () => { } };
     }
@@ -210,28 +217,38 @@ async function ensureAac(config) {
     if (!await canEncodeAudio('aac', config)) throw new Error('This browser cannot create AAC audio.');
 }
 
-async function writeAudio(source, planes, rate) {
+// Returns write(until): adds the audio a second at a time up to `until` seconds, all of it by default, and
+// closes the source once all of it is in.
+function audioWriter(source, planes, rate) {
     const length = planes[0].length;
-    for (let at = 0; at < length; at += rate) {
-        const frames = Math.min(rate, length - at);
-        const data = new Float32Array(frames * planes.length);
-        planes.forEach((plane, c) => data.set(plane.subarray(at, at + frames), c * frames));
-        const sample = new AudioSample({
-            data, format: 'f32-planar', numberOfChannels: planes.length, sampleRate: rate, timestamp: at / rate,
-        });
-        await source.add(sample);
-        sample.close();
-    }
-    source.close();
+    let at = 0;
+    return async function write(until = Infinity) {
+        if (at >= length) return;
+        for (; at < length && at / rate <= until; at += rate) {
+            const frames = Math.min(rate, length - at);
+            const data = new Float32Array(frames * planes.length);
+            planes.forEach((plane, c) => data.set(plane.subarray(at, at + frames), c * frames));
+            const sample = new AudioSample({
+                data, format: 'f32-planar', numberOfChannels: planes.length, sampleRate: rate, timestamp: at / rate,
+            });
+            await source.add(sample);
+            sample.close();
+        }
+        if (at >= length) source.close();
+    };
 }
 
-// No padding: the video stream is copied bit for bit.
-async function copyVideo(source, track) {
+// No padding: the video stream is copied bit for bit. The audio is fed in step with it, because the file writer
+// holds in memory whatever one of the two is ahead of the other, and copying is far faster than encoding.
+async function copyVideo(source, track, writeAudio, report, duration) {
     const meta = { decoderConfig: await track.getDecoderConfig() };
     for await (const packet of new EncodedPacketSink(track).packets()) {
+        await writeAudio(packet.timestamp);
         await source.add(packet, meta);
+        report('Saving video', 0.8 + 0.18 * Math.min(1, Math.max(0, packet.timestamp / duration)));
     }
     source.close();
+    await writeAudio();
 }
 
 // Padding: every frame is re-encoded, with black frames before and after.
@@ -282,6 +299,8 @@ async function sync(job, report) {
         if (!videoTrack) throw new Error('This file has no video.');
         if (!videoAudio) throw new Error('This video has no sound to match.');
         if (!recordingAudio) throw new Error('The recording has no audio this browser can read.');
+        // Opened first, so a device that cannot hold the output says so before the long work.
+        target = await createTarget(job.outputName, job.video.size, job.phone);
 
         const readVideo = await audioReader(videoAudio, job.video);
         const readRecording = await audioReader(recordingAudio, job.recording);
@@ -317,7 +336,6 @@ async function sync(job, report) {
             }
         });
 
-        target = await createTarget(job.outputName);
         const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: target.target });
         const audioSource = new AudioSampleSource({ codec: 'aac', bitrate: AUDIO_BITRATE });
         let videoSource, stats;
@@ -339,11 +357,11 @@ async function sync(job, report) {
         output.addAudioTrack(audioSource);
         await output.start();
 
-        await Promise.all([
-            pad ? padVideo(videoSource, videoTrack, pad, duration, stats.averagePacketRate || 30, report)
-                : copyVideo(videoSource, videoTrack),
-            writeAudio(audioSource, mixed, rate),
-        ]);
+        const writeAudio = audioWriter(audioSource, mixed, rate);
+        // Re-encoding is the slower side, and the audio that gets ahead of it is small, so those two run freely.
+        await (pad ? Promise.all([
+            padVideo(videoSource, videoTrack, pad, duration, stats.averagePacketRate || 30, report), writeAudio(),
+        ]) : copyVideo(videoSource, videoTrack, writeAudio, report, duration));
         await output.finalize();
 
         report('Writing date and metadata', 0.98);

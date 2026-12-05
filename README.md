@@ -80,6 +80,9 @@ REQUIRE_HEADERS='worker.js:content-security-policy'
 ## Limits
 
 - Videos must be MP4 or MOV.
+- Phones have little memory. The audio is written in step with the copied video, so the video does not pile up in
+  memory. Where private browser storage is unavailable (as it may be in Private Browsing), a phone refuses videos
+  over 150 MB. If the page is killed while working, the next visit says which step was under way.
 - A web page cannot set a file's created or modified times. The dates stored inside the video are kept.
 - The page's Content-Security-Policy does not cover `worker.js`. On the live site a Cloudflare Response
   Header Transform Rule sets that header. A local server does not, so a change that breaks the worker's policy

@@ -5,6 +5,7 @@
     const { parseDuration, normalizeDate, parseDate, pickedDate } = window.WaveSyncDSP;
     const MIN_CONFIDENCE = 5; // same as main.py: best score against the average score
     const OUTPUT_PREFIX = 'wavesync-';
+    const UNFINISHED = 'wavesync-unfinished'; // localStorage: what was under way, kept in case the page is killed
     const $ = (id) => document.getElementById(id);
 
     function lockForm(locked) {
@@ -51,8 +52,37 @@
         }
     }
 
-    // Clear what earlier visits left behind, unless another open WaveSync tab might still be offering it.
-    navigator.locks?.request('wavesync', { ifAvailable: true }, (lock) => lock && removeStored(OUTPUT_PREFIX))
+    // A killed page cannot say why, so what is under way is noted as it goes and shown on the next visit.
+    // Blocked storage only loses the note.
+    let working = false;
+    function note(step) {
+        working = step !== null;
+        try {
+            if (working) localStorage.setItem(UNFINISHED, step);
+            else localStorage.removeItem(UNFINISHED);
+        } catch { /* storage blocked */ }
+    }
+    // Closing or reloading on purpose runs this; a killed page does not.
+    window.addEventListener('pagehide', () => working && note(null));
+
+    function showUnfinished() {
+        let step = null;
+        try { step = localStorage.getItem(UNFINISHED); } catch { /* storage blocked */ }
+        if (!step) return;
+        $('form').prepend(element('p', {
+            className: 'warn',
+            role: 'status',
+            textContent: `Last time, this page stopped during: ${step}. If you did not close it, the device may have `
+                + 'run out of memory. Close other tabs and apps, then sync one video at a time.',
+        }));
+    }
+
+    // Report and clear what earlier visits left behind, unless another open WaveSync tab might still be using it.
+    navigator.locks?.request('wavesync', { ifAvailable: true }, (lock) => {
+        if (!lock) return undefined;
+        showUnfinished();
+        return removeStored(OUTPUT_PREFIX);
+    })
         .catch(() => { })
         .finally(() => navigator.locks.request('wavesync', { mode: 'shared' }, () => new Promise(() => { })));
 
@@ -215,6 +245,10 @@
         return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
     }
 
+    // Which video, for the note.
+    const about = (video) => `video ${videos.indexOf(video) + 1} of ${videos.length}, `
+        + `${Math.round(video.file.size / 1e6)} MB`;
+
     // `auto` and `apart` are what matching found, so they still describe the files after a pick by hand.
     function showResult(video, { blob, offset, confidence }, { auto, apart }) {
         const byHand = confidence === null;
@@ -255,9 +289,12 @@
             element('a', { className: 'button', href: video.url, download: name, textContent: 'Download' }));
         if (navigator.canShare?.({ files: [file] })) {
             const share = element('button', { type: 'button', textContent: 'Save or share' });
-            share.addEventListener('click', () => navigator.share({ files: [file] }).catch((error) => {
-                if (error.name !== 'AbortError') video.status.append(element('p', { className: 'error', textContent: 'Sharing failed. Use Download.' }));
-            }));
+            share.addEventListener('click', () => {
+                if (!busy) note(`Save or share (${about(video)})`);
+                navigator.share({ files: [file] }).catch((error) => {
+                    if (error.name !== 'AbortError') video.status.append(element('p', { className: 'error', textContent: 'Sharing failed. Use Download.' }));
+                }).finally(() => busy || note(null));
+            });
             actions.append(share);
         }
         video.status.append(actions, manualButton(video));
@@ -297,6 +334,8 @@
                     const dateText = normalizeDate(video.input.value);
                     return {
                         ...settings,
+                        // A touch screen as the main pointer: a phone or tablet, with little memory to spare.
+                        phone: matchMedia('(pointer: coarse)').matches,
                         video: video.file,
                         videoDate,
                         dateText,
@@ -332,8 +371,11 @@
             video.progress.hidden = false;
             video.progress.value = 0;
             video.outputName = `${OUTPUT_PREFIX}${Date.now()}-${videos.indexOf(video)}.mp4`;
+            note(`Starting (${about(video)})`);
+            let step = '';
             const result = await ask({ type: 'sync', job: { ...job, outputName: video.outputName } },
                 ({ text, fraction }) => {
+                    if (text !== step) note(`${step = text} (${about(video)})`);
                     video.progress.value = fraction;
                     if (video.status.textContent !== text) video.status.textContent = text;
                 });
@@ -351,12 +393,14 @@
             video.status.replaceChildren(element('p', { className: 'error', textContent: error.message }));
             if (video.analysis) video.status.append(manualButton(video));
         }
+        note(null);
         video.progress.hidden = true;
         return ok;
     }
 
     async function adjust(video) {
         const { job, graph, auto, offset } = video.analysis;
+        note(`Adjust by hand (${about(video)})`);
         const picked = await window.WaveSyncManual.open({
             ...graph,
             file: video.file,
@@ -367,6 +411,7 @@
                 job: { video: job.video, recording: job.recording, windowStart: graph.windowStart, windowSecs: graph.windowSecs },
             }, onProgress),
         });
+        if (!busy) note(null);
         if (picked === null || picked === offset || busy) return; // nothing to remake
         $('formError').textContent = '';
         await whileBusy(async () => {
