@@ -1,2 +1,4 @@
 # Local secrets and deploy settings. The repository is public.
 .env*
+
+test files/
