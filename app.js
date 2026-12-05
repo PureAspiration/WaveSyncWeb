@@ -18,9 +18,10 @@
         return;
     }
 
-    const worker = new Worker('worker.js');
+    let worker;
     const pending = new Map();
     let nextId = 0;
+    startWorker();
 
     function ask(message, onProgress) {
         const id = ++nextId;
@@ -30,19 +31,30 @@
         });
     }
 
-    worker.onmessage = ({ data }) => {
-        const request = pending.get(data.id);
-        if (!request) return;
-        if (data.type === 'progress') return request.onProgress?.(data);
-        pending.delete(data.id);
-        if (data.type === 'done') request.resolve(data.result);
-        else request.reject(new Error(data.message));
-    };
+    function startWorker() {
+        worker = new Worker('worker.js');
+        worker.onmessage = ({ data }) => {
+            const request = pending.get(data.id);
+            if (!request) return;
+            if (data.type === 'progress') return request.onProgress?.(data);
+            pending.delete(data.id);
+            if (data.type === 'done') request.resolve(data.result);
+            else request.reject(new Error(data.message));
+        };
+        worker.onerror = (event) => failPending(event.message || 'The processor stopped. Reload the page.');
+    }
 
-    worker.onerror = (event) => {
-        for (const request of pending.values()) request.reject(new Error(event.message || 'The processor stopped. Reload the page.'));
+    function failPending(message) {
+        for (const request of pending.values()) request.reject(new Error(message));
         pending.clear();
-    };
+    }
+
+    // Stops whatever the worker is doing and frees its memory.
+    function restartWorker() {
+        worker.terminate();
+        failPending('Cancelled.');
+        startWorker();
+    }
 
     // Private browser storage holds finished videos until they are downloaded; it is optional.
     async function removeStored(match) {
@@ -434,16 +446,22 @@
     async function adjust(video) {
         const { job, graph, auto, offset } = video.analysis;
         note(`Adjust by hand (${about(video)})`);
+        let reading = false;
         const picked = await window.WaveSyncManual.open({
             ...graph,
             file: video.file,
             auto,
             offset,
-            load: (onProgress) => ask({
-                type: 'tracks',
-                job: { video: job.video, recording: job.recording, windowStart: graph.windowStart, windowSecs: graph.windowSecs },
-            }, onProgress),
+            load: (onProgress) => {
+                reading = true;
+                return ask({
+                    type: 'tracks',
+                    job: { video: job.video, recording: job.recording, windowStart: graph.windowStart, windowSecs: graph.windowSecs },
+                }, onProgress).finally(() => { reading = false; });
+            },
         });
+        // Closed before the sound arrived. The dialog is modal, so the worker has nothing else to lose.
+        if (reading) restartWorker();
         if (!busy) note(null);
         if (picked === null || picked === offset || busy) return; // nothing to remake
         $('formError').textContent = '';

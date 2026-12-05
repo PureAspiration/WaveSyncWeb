@@ -5,6 +5,10 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const v8 = require('node:v8');
+
+v8.setFlagsFromString('--expose-gc');
+const collect = vm.runInNewContext('gc');
 
 const settle = () => new Promise((done) => setImmediate(done));
 const RATE = 16000;
@@ -116,4 +120,20 @@ test('the ruler still scrolls and the recording lane still slides', async () => 
     lanes('pointermove', 600, RECORDING);
     lanes('pointerup', 600, RECORDING);
     assert.notStrictEqual($('manualOffset').textContent, offset);
+});
+
+test('closing the dialog lets go of its sound, however it is closed', async () => {
+    for (const button of ['manualCancel', 'manualClose', 'manualApply']) {
+        let sounds;
+        const { $ } = await opened(() => {
+            const tracks = { camera: new Float32Array(10 * RATE), recording: new Float32Array(30 * RATE) };
+            sounds = [new WeakRef(tracks.camera), new WeakRef(tracks.recording)];
+            return tracks;
+        });
+        $('manualPlay').listeners.click();
+        $(button).listeners.click();
+        await settle();
+        collect();
+        assert.deepStrictEqual(sounds.map((sound) => sound.deref() === undefined), [true, true], button);
+    }
 });

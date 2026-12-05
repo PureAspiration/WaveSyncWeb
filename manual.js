@@ -544,7 +544,10 @@
             video.removeAttribute('src');
             video.load();
             URL.revokeObjectURL(closing.url);
-            session = null; // lets the audio be freed
+            // The sound is large. The peak buttons' handlers reach this session, so both go.
+            $('manualPeaks').replaceChildren();
+            closing.camera = closing.recording = closing.cameraWave = closing.recordingWave = null;
+            session = null;
             closing.finish(dialog.returnValue === 'apply' ? closing.offset : null);
         });
     }

@@ -24,7 +24,7 @@ async function loadPage({ stored = {}, alone = true } = {}) {
     const byId = {};
     const windowListeners = {};
     const sent = [];
-    let worker;
+    const workers = [];
     const $ = (id) => (byId[id] ??= element());
     const window = {
         WaveSyncDSP: require('../dsp.js'),
@@ -35,8 +35,9 @@ async function loadPage({ stored = {}, alone = true } = {}) {
         window,
         document: { getElementById: $, createElement: () => element(), querySelectorAll: () => [] },
         Worker: class {
-            constructor() { worker = this; }
+            constructor() { workers.push(this); }
             postMessage(message) { sent.push(message); }
+            terminate() { this.terminated = true; }
         },
         localStorage: {
             getItem: (key) => stored[key] ?? null,
@@ -54,7 +55,7 @@ async function loadPage({ stored = {}, alone = true } = {}) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8'), context);
     await settle();
 
-    const reply = (message) => worker.onmessage({ data: { id: sent.at(-1).id, ...message } });
+    const reply = (message) => workers.at(-1).onmessage({ data: { id: sent.at(-1).id, ...message } });
     // Starts a sync of one 414 MB video and stops once the worker has been asked.
     async function start() {
         $('videos').files = [{ name: 'clip.mov', size: 414e6 }];
@@ -73,7 +74,7 @@ async function loadPage({ stored = {}, alone = true } = {}) {
     }
 
     const notices = () => $('form').children.map((c) => c.textContent);
-    return { $, stored, sent, start, reply, notices, windowListeners };
+    return { $, window, workers, stored, sent, start, reply, notices, windowListeners };
 }
 
 module.exports = { loadPage, settle };
