@@ -209,7 +209,14 @@
         return `${sign}${minutes}:${(value % 60).toFixed(3).padStart(6, '0')}`;
     }
 
-    function showResult(video, { blob, offset, confidence }) {
+    // A place in the video, to the second.
+    function clock(seconds) {
+        const value = Math.round(seconds);
+        return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
+    }
+
+    // `auto` and `apart` are what matching found, so they still describe the files after a pick by hand.
+    function showResult(video, { blob, offset, confidence }, { auto, apart }) {
         const byHand = confidence === null;
         const name = `${video.file.name.replace(/\.[^.]+$/, '')}_merged.mp4`;
         const file = new File([blob], name, { type: 'video/mp4' });
@@ -228,6 +235,20 @@
                     className: 'warn',
                     textContent: 'The recording is probably out of sync in this video. Check the start times.',
                 }));
+        }
+
+        if (apart.length) {
+            video.status.append(
+                element('span', { className: 'badge', textContent: 'Out of step' }),
+                element('p', {
+                    className: 'warn',
+                    textContent: `Most of this video fits at ${duration(auto)}, but not all of it, so expect an echo. `
+                        + 'The video or the recording has a gap or a jump.',
+                }),
+                ...apart.map((part) => element('p', {
+                    className: 'warn',
+                    textContent: `${clock(part.from)} to ${clock(part.to)} of the video fits at ${duration(part.offset)}.`,
+                })));
         }
 
         const actions = element('div', { className: 'actions' },
@@ -318,12 +339,13 @@
                 });
             // Kept so the position can be adjusted by hand: what was searched, and where it was put.
             if (result.graph) {
-                video.analysis = { job, graph: result.graph, auto: result.offset, confidence: result.confidence };
+                const { graph, offset: auto, confidence, apart } = result;
+                video.analysis = { job, graph, auto, confidence, apart };
             }
             video.analysis.offset = result.offset;
             // Going back to the automatic position is not "by hand": show its strength, and any warning, again.
             if (result.offset === video.analysis.auto) result.confidence = video.analysis.confidence;
-            showResult(video, result);
+            showResult(video, result, video.analysis);
         } catch (error) {
             ok = false;
             video.status.replaceChildren(element('p', { className: 'error', textContent: error.message }));

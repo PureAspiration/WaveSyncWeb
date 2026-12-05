@@ -156,12 +156,16 @@ async function findOffset(readVideo, readRecording, roughOffset, windowSecs, mat
     const windowStart = roughOffset - windowSecs;
     if (roughOffset + matchSecs + windowSecs <= 0) throw new Error(OUTSIDE);
     const tracks = await readTracks(readVideo, readRecording, windowStart, windowSecs, matchSecs, report);
-    const { lag, confidence, curve, mean } = findLag(tracks.recording, tracks.clip, {
+    const { lag, confidence, curve, mean, apart } = findLag(tracks.recording, tracks.clip, {
         curveStep: CURVE_STEP,
         onProgress: (done) => report('Matching', 0.45 + 0.3 * done),
     });
     const graph = { curve, mean, binSecs: CURVE_STEP / MATCH_RATE, windowStart, windowSecs };
-    return { offset: windowStart + lag / MATCH_RATE, confidence, graph };
+    // Parts of the video that fit elsewhere: seconds into the video, and the offset that would suit them.
+    const parts = apart.map((part) => ({
+        from: part.from / MATCH_RATE, to: part.to / MATCH_RATE, offset: windowStart + part.lag / MATCH_RATE,
+    }));
+    return { offset: windowStart + lag / MATCH_RATE, confidence, graph, apart: parts };
 }
 
 // Writes into the browser's private file storage where possible, so large videos do not sit in memory.
@@ -283,10 +287,10 @@ async function sync(job, report) {
         const readRecording = await audioReader(recordingAudio, job.recording);
         const rough = (job.videoDate - job.recordingStart) / 1000;
         let { offset } = job; // set when picked by hand
-        let confidence = null, graph = null;
+        let confidence = null, graph = null, apart = [];
         if (offset === undefined) {
             const matchSecs = Math.min(job.matchSecs || Infinity, await videoAudio.computeDuration());
-            ({ offset, confidence, graph } = await findOffset(readVideo, readRecording, rough, job.windowSecs, matchSecs, report));
+            ({ offset, confidence, graph, apart } = await findOffset(readVideo, readRecording, rough, job.windowSecs, matchSecs, report));
         }
 
         const pad = job.padding;
@@ -350,7 +354,7 @@ async function sync(job, report) {
             date: new Date(job.videoDate), dateText: job.dateText, override: job.dateEdited,
         });
         blob = await replaceMoov(blob, moov);
-        return { blob, offset, confidence, graph };
+        return { blob, offset, confidence, graph, apart };
     } catch (error) {
         await target?.discard();
         throw error;

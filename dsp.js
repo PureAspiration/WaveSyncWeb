@@ -232,9 +232,13 @@
      * samples (10 ms) early or late, because camera and recorder drift, which would cancel one long match.
      * Confidence is the best score over the average score. Silence, including padding, must be exact zeros.
      * With `curveStep`, also returns `curve`, the best score in each run of that many positions, and `mean`.
+     * `apart` lists the parts of the clip that fit somewhere else than the rest, as { from, to, lag }: the clip
+     * samples they cover and where the clip's start would be for them. It means one side has a gap or a jump.
      */
     function findLag(recording, clip, options = {}) {
         const { pieceLength = 160000, leeway = 160, fftSize, onProgress, curveStep } = options;
+        // shortcut: a part more than `reach` (5 s) from the rest goes unreported; widen it if bigger gaps turn up.
+        const { minShift = 1600, reach = 80000 } = options;
         const lags = recording.length - clip.length + 1;
         if (clip.length === 0 || lags < 1) throw new Error('The video is longer than the audio searched.');
 
@@ -302,23 +306,38 @@
         }
 
         // The leeway flattens the top of the peak, so take the exact position from the pieces themselves:
-        // their median, counting the ones that match well for more.
+        // their median, counting the ones that match well for more. Each is also compared `reach` either side,
+        // to see whether it fits somewhere else.
         const places = pieces.map((piece) => {
-            const from = Math.max(0, best + piece.at - leeway);
-            const to = Math.min(recording.length - size, best + piece.at + leeway);
-            let place = from - piece.at, weight = -1;
-            compare(piece, from, to, (k, value) => {
-                if (value > weight) { weight = value; place = k - piece.at; }
+            const expected = best + piece.at;
+            const to = Math.min(recording.length - size, expected + reach);
+            let place = Math.max(0, expected - leeway) - piece.at, weight = -1;
+            let away = place, strength = 0, sum = 0, heard = 0;
+            compare(piece, Math.max(0, expected - reach), to, (k, value) => {
+                if (Math.abs(k - expected) <= leeway && value > weight) { weight = value; place = k - piece.at; }
+                if (value > strength) { strength = value; away = k - piece.at; }
+                if (value > 0) { sum += value; heard++; }
             });
-            return { place, weight };
-        }).sort((a, b) => a.place - b.place);
-        const half = places.reduce((total, p) => total + p.weight, 0) / 2;
+            // How far its best place stands above the others nearby: chance matches reach about 7.
+            return { at: piece.at, place, weight, away, strength, standout: heard ? strength * heard / sum : 0 };
+        });
+        const ordered = [...places].sort((a, b) => a.place - b.place);
+        const half = ordered.reduce((total, p) => total + p.weight, 0) / 2;
         let running = 0;
-        const { place } = places.find((p) => (running += p.weight) >= half);
+        const { place } = ordered.find((p) => (running += p.weight) >= half);
+
+        // A piece is apart when its best place is a clear one, far from the rest, and much better than here.
+        const apart = [];
+        for (const p of places) {
+            if (!(p.standout >= 9 && p.strength > 2.5 * p.weight && Math.abs(p.away - place) >= minShift)) continue;
+            const last = apart[apart.length - 1];
+            if (last && last.to === p.at && Math.abs(last.lag - p.away) < minShift) last.to = p.at + size;
+            else apart.push({ from: p.at, to: p.at + size, lag: p.away });
+        }
         onProgress?.(1);
 
         const mean = heard ? sum / heard : 0;
-        const result = { lag: place, confidence: heard ? peak / mean : 0 };
+        const result = { lag: place, confidence: heard ? peak / mean : 0, apart };
         if (curveStep) {
             result.mean = mean;
             result.curve = new Float32Array(Math.ceil(lags / curveStep));
