@@ -67,10 +67,13 @@ REQUIRE_HEADERS='worker.js:content-security-policy'
 - `index.html`, `styles.css`, `app.js`: the page.
 - `manual.js`: "Adjust by hand", offered on each finished video: slide the recording under the video's sound,
   listen to both, watch the picture, compare peaks on the match graph, and remake the video at the chosen spot.
+  Dragging the video sound moves the playback cursor; dragging the time ruler scrolls.
 - `worker.js`: reads, matches, mixes and writes each video off the main thread.
 - `dsp.js`: dates, filtering, resampling and matching. Matching is the same method as the Python script: the
   video audio (the whole clip unless limited in Settings) in 10 s pieces, each compared with the recording and corrected for the recording's loudness. A part of the video
   whose pieces clearly fit somewhere else (100 ms to 5 s away) is reported as "Out of step", with its position.
+  Unless the match is weak, other places (at least 1 s away) scoring 0.8 of the best or more are listed as "More than
+  one match".
 - `alac.js`: Apple Lossless decoder, ported from Apple's (Apache 2.0), because browsers cannot decode ALAC.
   `tests/alac.test.js` checks it bit for bit against ffmpeg using the small files in `tests/fixtures/`.
 - `mp4meta.js`: copies the original video's dates and metadata onto the output.

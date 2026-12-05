@@ -60,3 +60,37 @@ test('findLag does not report a sound that also fits where it should', () => {
     for (let n = 0; n < 5000; n++) recording[50600 + n] += camera[n]; // an echo of piece 0, as loud as the real one
     assert.deepStrictEqual(dsp.findLag(recording, camera, SIZES).apart, []);
 });
+
+// The camera's sound at 50000 in the recording, and again at each [position, level] in `also`.
+function rivalsFor(also, shift = () => 0, options = SIZES) {
+    const camera = noise(30000, 104729);
+    const recording = noise(200000, 899809343);
+    for (let n = 0; n < 30000; n++) recording[50000 + n + shift(Math.floor(n / 5000))] += camera[n];
+    for (const [at, level] of also) {
+        for (let n = 0; n < 30000; n++) recording[at + n] += level * camera[n];
+    }
+    return dsp.findLag(recording, camera, { ...options, rivalGap: 1000 });
+}
+
+test('findLag reports other places that match nearly as well', () => {
+    const result = rivalsFor([[120000, 1]]);
+    assert.strictEqual(result.rivals.length, 1);
+    const places = [result.lag, result.rivals[0].lag].sort((a, b) => a - b);
+    assert.ok(Math.abs(places[0] - 50000) <= 20 && Math.abs(places[1] - 120000) <= 20, `${places}`);
+    assert.ok(result.rivals[0].strength > 0.8 * result.confidence, `${result.rivals[0].strength}`);
+});
+
+test('findLag lists several rivals once each, strongest first', () => {
+    const result = rivalsFor([[90000, 0.95], [140000, 1]]);
+    assert.strictEqual(result.rivals.length, 2);
+    assert.ok(result.rivals[0].strength >= result.rivals[1].strength);
+});
+
+test('findLag does not report a clearly weaker place, or one it already calls out of step', () => {
+    assert.deepStrictEqual(rivalsFor([]).rivals, []);
+    assert.deepStrictEqual(rivalsFor([[120000, 0.4]]).rivals, [], 'a much weaker copy');
+    // half the clip 1500 later: its position scores like the first half's, and is reported as out of step
+    const split = rivalsFor([], (i) => (i < 3 ? 1500 : 0));
+    assert.ok(split.apart.length, 'the case really is out of step');
+    assert.deepStrictEqual(split.rivals, []);
+});

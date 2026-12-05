@@ -245,11 +245,16 @@
      * With `curveStep`, also returns `curve`, the best score in each run of that many positions, and `mean`.
      * `apart` lists the parts of the clip that fit somewhere else than the rest, as { from, to, lag }: the clip
      * samples they cover and where the clip's start would be for them. It means one side has a gap or a jump.
+     * `rivals` lists other places that score nearly as well, as { lag, strength } (strength is on the same scale as
+     * confidence), strongest first. Places already in `apart` are left out.
      */
     function findLag(recording, clip, options = {}) {
         const { pieceLength = 160000, leeway = 160, fftSize, onProgress, curveStep } = options;
         // shortcut: a part more than `reach` (5 s) from the rest goes unreported; widen it if bigger gaps turn up.
         const { minShift = 1600, reach = 80000 } = options;
+        // A rival scores at least this share of the best, at least 1 s from it. On the real test videos, the best
+        // place that was not the match scored 0.4 of it at most.
+        const { rivalRatio = 0.8, rivalGap = 16000 } = options;
         const lags = recording.length - clip.length + 1;
         if (clip.length === 0 || lags < 1) throw new Error('The video is longer than the audio searched.');
 
@@ -348,7 +353,20 @@
         onProgress?.(1);
 
         const mean = heard ? sum / heard : 0;
-        const result = { lag: place, confidence: heard ? peak / mean : 0, apart };
+
+        // Found without copying the scores, which are as large as the recording.
+        const rivals = [];
+        const taken = [best];
+        while (peak > 0 && taken.length <= 3) {
+            let score = 0, at = -1;
+            for (let i = 0; i < lags; i++) {
+                if (scores[i] > score && taken.every((other) => Math.abs(i - other) >= rivalGap)) { score = scores[i]; at = i; }
+            }
+            if (!(score >= rivalRatio * peak)) break;
+            taken.push(at);
+            if (apart.every((part) => Math.abs(part.lag - at) > 2 * leeway)) rivals.push({ lag: at, strength: score / mean });
+        }
+        const result = { lag: place, confidence: heard ? peak / mean : 0, apart, rivals };
         if (curveStep) {
             result.mean = mean;
             result.curve = new Float32Array(Math.ceil(lags / curveStep));

@@ -266,8 +266,8 @@
     const about = (video) => `video ${videos.indexOf(video) + 1} of ${videos.length}, `
         + `${Math.round(video.file.size / 1e6)} MB`;
 
-    // `auto` and `apart` are what matching found, so they still describe the files after a pick by hand.
-    function showResult(video, { blob, offset, confidence }, { auto, apart }) {
+    // `auto`, `apart` and `rivals` are what matching found, so they still describe the files after a pick by hand.
+    function showResult(video, { blob, offset, confidence }, { auto, apart, rivals = [] }) {
         const byHand = confidence === null;
         const name = `${video.file.name.replace(/\.[^.]+$/, '')}_merged.mp4`;
         const file = new File([blob], name, { type: 'video/mp4' });
@@ -286,6 +286,21 @@
                     className: 'warn',
                     textContent: 'The recording is probably out of sync in this video. Check the start times.',
                 }));
+        }
+
+        // Not for a weak match: that is already warned about, and everything then scores alike.
+        if (confidence >= MIN_CONFIDENCE && rivals.length) {
+            video.status.append(
+                element('span', { className: 'badge', textContent: 'More than one match' }),
+                element('p', {
+                    className: 'warn',
+                    textContent: `The strongest was used, but ${rivals.length === 1 ? 'another position matches' : 'other positions match'} `
+                        + 'nearly as well. Check by ear with Adjust by hand.',
+                }),
+                ...rivals.map((rival) => element('p', {
+                    className: 'warn',
+                    textContent: `${duration(rival.offset)} into the recording, ${rival.strength.toFixed(1)}×.`,
+                })));
         }
 
         if (apart.length) {
@@ -399,8 +414,8 @@
                 });
             // Kept so the position can be adjusted by hand: what was searched, and where it was put.
             if (result.graph) {
-                const { graph, offset: auto, confidence, apart } = result;
-                video.analysis = { job, graph, auto, confidence, apart };
+                const { graph, offset: auto, confidence, apart, rivals } = result;
+                video.analysis = { job, graph, auto, confidence, apart, rivals };
             }
             video.analysis.offset = result.offset;
             // Going back to the automatic position is not "by hand": show its strength, and any warning, again.

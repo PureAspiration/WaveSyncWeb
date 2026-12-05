@@ -381,8 +381,8 @@
 
     // ── Pointer and keys ────────────────────────────────────
 
-    // One finger on the recording lane slides it, on the video lane or ruler scrolls; a tap places the cursor;
-    // two fingers zoom.
+    // One finger on the recording lane slides it, on the video lane drags the cursor, on the ruler scrolls; a tap
+    // places the cursor; two fingers zoom.
     function wireLanes(canvas) {
         const pointers = new Map();
         let gesture = null;
@@ -398,10 +398,10 @@
             pointers.set(event.pointerId, at);
             if (pointers.size === 2) {
                 const [a, b] = [...pointers.values()];
-                gesture = { type: 'pinch', apart: Math.abs(a.x - b.x) || 1 };
+                gesture = { type: 'pinch', apart: Math.abs(a.x - b.x) || 1, resume: gesture?.resume };
             } else {
-                const recording = at.y > RULER + (at.height - RULER) / 2;
-                gesture = { type: recording ? 'slide' : 'pan', x: at.x, last: at.x, moved: false };
+                const type = at.y <= RULER ? 'pan' : at.y > RULER + (at.height - RULER) / 2 ? 'slide' : 'scrub';
+                gesture = { type, x: at.x, last: at.x, moved: false };
             }
         });
 
@@ -422,7 +422,14 @@
             gesture.moved = true;
             const dx = at.x - gesture.last;
             gesture.last = at.x;
-            if (gesture.type === 'slide') {
+            if (gesture.type === 'scrub') {
+                // Quiet while dragging: restarting the sound at every movement would only crackle.
+                if (session.playing) {
+                    gesture.resume = true;
+                    pause();
+                }
+                seek(view.start + clamp(at.x, 0, at.width) / at.width * view.span);
+            } else if (gesture.type === 'slide') {
                 session.dragging = true;
                 setOffset(slide(session.offset, dx, at.width, view.span));
             } else {
@@ -436,6 +443,7 @@
                 const at = local(event);
                 seek(session.view.start + at.x / at.width * session.view.span);
             }
+            if (gesture?.resume) play(session.cursor);
             gesture = null;
             if (session.dragging) {
                 session.dragging = false;
