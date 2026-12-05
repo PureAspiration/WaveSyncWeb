@@ -72,6 +72,18 @@ test('pickedDate gives nothing for an unfinished or impossible date', () => {
     assert.strictEqual(dsp.pickedDate('20260-11-27T17:27', 'Z'), null);
 });
 
+test('switchZone keeps the moment and swaps between UTC and the device offset', () => {
+    for (const utc of ['2026-01-15T12:00:00Z', '2026-07-15T23:30:00Z']) {
+        const local = dsp.switchZone(utc);
+        assert.match(local, /[+-]\d\d:\d\d$/);
+        assert.strictEqual(dsp.parseDate(local), dsp.parseDate(utc));
+        assert.strictEqual(new Date(local.slice(0, 19)).getTime(), dsp.parseDate(utc));
+        assert.strictEqual(dsp.switchZone(local), utc);
+    }
+    assert.strictEqual(dsp.switchZone('2026-11-27T17:27:00+13:00'), '2026-11-27T04:27:00Z');
+    assert.strictEqual(dsp.switchZone('not a date'), null);
+});
+
 test('highpass removes engine-range rumble and keeps speech range', () => {
     const low = dsp.highpass(sine(60, RATE, RATE), RATE);
     const high = dsp.highpass(sine(1500, RATE, RATE), RATE);

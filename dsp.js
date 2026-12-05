@@ -26,16 +26,27 @@
         return iso === null ? null : Date.parse(iso);
     }
 
+    // This device's zone on `date`, as "+13:00".
+    function deviceZone(date) {
+        const minutes = -date.getTimezoneOffset();
+        const two = (n) => String(Math.floor(n)).padStart(2, '0');
+        return `${minutes < 0 ? '-' : '+'}${two(Math.abs(minutes) / 60)}:${two(Math.abs(minutes) % 60)}`;
+    }
+
+    // The same moment written the other way: UTC becomes this device's offset, any other offset becomes UTC.
+    function switchZone(text) {
+        const iso = normalizeDate(text);
+        if (iso === null) return null;
+        const date = new Date(iso);
+        const zone = iso.endsWith('Z') ? deviceZone(date) : 'Z';
+        const shift = zone === 'Z' ? 0 : -date.getTimezoneOffset() * 60000;
+        return normalizeDate(new Date(date.getTime() + shift).toISOString().slice(0, 19) + zone);
+    }
+
     // A datetime-local value has no zone, so add one: `zone` ("Z" or "+13:00"), else this device's on that date.
     function pickedDate(value, zone) {
         const wall = value.length === 16 ? `${value}:00` : value.slice(0, 19);
-        let suffix = zone;
-        if (!suffix) {
-            const minutes = -new Date(wall).getTimezoneOffset();
-            const two = (n) => String(Math.floor(n)).padStart(2, '0');
-            suffix = `${minutes < 0 ? '-' : '+'}${two(Math.abs(minutes) / 60)}:${two(Math.abs(minutes) % 60)}`;
-        }
-        return normalizeDate(wall + suffix);
+        return normalizeDate(wall + (zone || deviceZone(new Date(wall))));
     }
 
     // 4th order Butterworth high-pass run forwards then backwards, like scipy filtfilt. Works in place.
@@ -349,7 +360,7 @@
         return result;
     }
 
-    const api = { parseDuration, normalizeDate, parseDate, pickedDate, highpass, concat, Resampler, findLag };
+    const api = { parseDuration, normalizeDate, parseDate, pickedDate, switchZone, highpass, concat, Resampler, findLag };
     if (typeof module === 'object' && module.exports) module.exports = api;
     else root.WaveSyncDSP = api;
 })(globalThis);

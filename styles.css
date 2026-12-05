@@ -163,6 +163,17 @@ form {
     }
 }
 
+/* Wide enough to give the recording card room for its two date fields side by side. */
+@media (min-width: 1200px) {
+    main {
+        max-width: 1240px;
+    }
+
+    form {
+        grid-template-columns: 560px minmax(0, 1fr);
+    }
+}
+
 /* ── Panels and fields ───────────────────────────────────── */
 
 .card {
@@ -228,8 +239,42 @@ input[type="datetime-local"]::-webkit-date-and-time-value {
     text-align: left;
 }
 
+/* Typed date and picker: side by side where both fit, else stacked. */
+.dates {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 10px;
+}
+
+.dates>div {
+    flex: 1 1 265px;
+    min-width: 0;
+}
+
 .picker {
+    flex: 1 1 235px;
+    min-width: 0;
     margin-bottom: 4px;
+}
+
+.entry {
+    display: flex;
+    gap: 6px;
+}
+
+.entry input {
+    flex: 1;
+    min-width: 0;
+}
+
+.convert {
+    flex: none;
+    width: 36px;
+    padding: 0;
+}
+
+.convert:hover:not(:disabled) {
+    border-color: var(--text);
 }
 
 /* The real file input covers the dashed box, so clicking and dropping files both work. */
@@ -881,6 +926,10 @@ footer p+p {
         min-height: 44px;
     }
 
+    .convert {
+        width: 44px;
+    }
+
     .drop {
         min-height: 56px;
     }
@@ -896,8 +945,8 @@ footer p+p {
     }
 }
 
-/* Very narrow phones: keep a whole date visible in its field. */
-@media (max-width: 360px) {
+/* Narrow phones: keep a whole date visible in its field, beside its button. */
+@media (max-width: 420px) {
     .card {
         padding: 10px;
     }
@@ -909,5 +958,15 @@ footer p+p {
     input[type="text"],
     input[type="datetime-local"] {
         padding-inline: 6px;
+    }
+}
+
+@media (max-width: 360px) {
+    .entry {
+        gap: 4px;
+    }
+
+    #videoList li {
+        padding: 4px;
     }
 }

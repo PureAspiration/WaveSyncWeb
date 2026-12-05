@@ -14,7 +14,8 @@ function element(props = {}) {
         append(...nodes) { this.children.push(...nodes); },
         prepend(...nodes) { this.children.unshift(...nodes); },
         replaceChildren(...nodes) { this.children = nodes; },
-        after() { }, setAttribute() { }, querySelectorAll: () => [],
+        before() { }, setAttribute() { },
+        get previousElementSibling() { return element(); }, querySelectorAll: () => [],
         ...props,
     };
 }

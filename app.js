@@ -2,14 +2,14 @@
 (function () {
     'use strict';
 
-    const { parseDuration, normalizeDate, parseDate, pickedDate } = window.WaveSyncDSP;
+    const { parseDuration, normalizeDate, parseDate, pickedDate, switchZone } = window.WaveSyncDSP;
     const MIN_CONFIDENCE = 5; // same as main.py: best score against the average score
     const OUTPUT_PREFIX = 'wavesync-';
     const UNFINISHED = 'wavesync-unfinished'; // localStorage: what was under way, kept in case the page is killed
     const $ = (id) => document.getElementById(id);
 
     function lockForm(locked) {
-        for (const control of document.querySelectorAll('#form input, #start, #form .manual')) control.disabled = locked;
+        for (const control of document.querySelectorAll('#form input, #start, #form .manual, #form .convert')) control.disabled = locked;
     }
 
     if (!window.Worker || !window.AudioDecoder || !window.AudioEncoder && !window.WebAssembly) {
@@ -108,11 +108,15 @@
             : 'No date found in the file. Type it, ending with Z or an offset such as +13:00.';
     }
 
-    // A native date and time picker under a text date field. The text stays what is used: the picker only writes
-    // into it, in the zone the text already has. Returns the function to call after code changes the text.
+    // A native date and time picker beside or under a text date field, and a button that switches the text between
+    // UTC and an offset. The text stays what is used: the picker writes into it, in the zone it already has.
+    // Returns the function to call after code changes the text.
     function addPicker(input, note) {
         const picker = element('input', { type: 'datetime-local', step: '1', max: '9999-12-31T23:59:59' });
         const caption = element('span');
+        const title = "Convert between UTC and this device's time";
+        const convert = element('button', { type: 'button', className: 'convert', textContent: '⇄', title });
+        convert.setAttribute('aria-label', title);
         let zone = ''; // the typed or detected text's zone; empty means this device's
 
         function follow() {
@@ -128,7 +132,20 @@
             follow();
         }
 
-        input.after(element('label', { className: 'field picker' }, caption, picker));
+        // The field's label stays above the text box, and the picker's above the picker, side by side or stacked.
+        const label = input.previousElementSibling;
+        const fields = element('div', { className: 'dates' });
+        label.before(fields);
+        fields.append(
+            element('div', {}, label, element('div', { className: 'entry' }, input, convert)),
+            element('label', { className: 'field picker' }, caption, picker));
+        // The moment is unchanged, so the note under the field still holds.
+        convert.addEventListener('click', () => {
+            const converted = switchZone(input.value);
+            if (!converted) return;
+            input.value = converted;
+            follow();
+        });
         input.addEventListener('input', () => show());
         picker.addEventListener('input', () => {
             const picked = pickedDate(picker.value, zone);
@@ -339,7 +356,8 @@
                         video: video.file,
                         videoDate,
                         dateText,
-                        dateEdited: dateText !== video.detected,
+                        // By moment, so converting the zone keeps the camera's own date in the saved file.
+                        dateEdited: videoDate !== parseDate(video.detected),
                     };
                 });
                 if (!ok) failed++;
