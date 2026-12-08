@@ -2,3 +2,6 @@
 .env*
 
 test files/
+
+# Parallel Claude Code sessions work here
+.claude/worktrees/
